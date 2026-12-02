@@ -1,3 +1,4 @@
+import argparse
 import fcntl
 import json
 import os
@@ -307,7 +308,10 @@ def handle_event(event, payload):
         return
     if event not in {"post-tool", "session-start"}:
         raise ValueError("invalid event")
+    update_session(session, refs)
 
+
+def update_session(session, refs=()):
     with locked_store(session) as path:
         prs = load_prs(path)
         known = {(p["repo"].lower(), p["number"]) for p in prs}
@@ -322,24 +326,60 @@ def handle_event(event, payload):
         report(prs)
 
     if not snapshot:
-        return
+        return True
     try:
         candidate = reconcile(snapshot, time.monotonic() + NETWORK_BUDGET)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         print("copilot-pr-tracker: could not refresh PR details; saved PRs will be retried", file=sys.stderr)
-        return
+        return False
     with locked_store(session) as path:
         current = load_prs(path)
         # Another hook changed the list meanwhile; its own refresh will reconcile.
         if current != snapshot:
-            return
+            print("copilot-pr-tracker: PR list changed during refresh; retry to refresh it", file=sys.stderr)
+            return False
         if candidate != current:
             save_prs(path, candidate)
             report(candidate)
+    return True
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Track this Copilot session's PRs in Herdr.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("session-start", "session-end", "post-tool", "refresh", "list"):
+        commands.add_parser(command)
+    commands.add_parser("add").add_argument("url", help="https://github.com/owner/repo/pull/123")
+    args = parser.parse_args(argv)
+    hook = args.command in {"session-start", "session-end", "post-tool"}
+    try:
+        if hook:
+            handle_event(args.command, json.load(sys.stdin))
+            return 0
+
+        session = os.environ.get("COPILOT_AGENT_SESSION_ID")
+        if not session:
+            raise ValueError("COPILOT_AGENT_SESSION_ID is not set; run this command from Copilot")
+        result = {"sessionId": session}
+        if args.command != "list":
+            if os.environ.get("HERDR_ENV") != "1" or not os.environ.get("HERDR_PANE_ID"):
+                raise ValueError("run this command inside a Herdr pane")
+            refs = []
+            if args.command == "add":
+                ref = parse_pr_url(args.url)
+                if not ref:
+                    raise ValueError("expected a github.com PR URL: https://github.com/owner/repo/pull/123")
+                refs.append(ref)
+            result["refreshed"] = update_session(session, refs)
+        with locked_store(session) as path:
+            result["prs"] = load_prs(path)
+        print(json.dumps(result, indent=2))
+        return 0 if result.get("refreshed", True) else 1
+    except Exception as error:
+        message = "could not update PR metadata" if hook else str(error)
+        print(f"copilot-pr-tracker: {type(error).__name__}: {message}", file=sys.stderr)
+        return 0 if hook else 1
 
 
 if __name__ == "__main__":
-    try:
-        handle_event(sys.argv[1], json.load(sys.stdin))
-    except Exception as error:
-        print(f"copilot-pr-tracker: {type(error).__name__}: could not update PR metadata", file=sys.stderr)
+    sys.exit(main())

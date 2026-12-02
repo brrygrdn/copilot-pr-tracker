@@ -1,0 +1,11 @@
+---
+name: refresh
+description: Refresh this Copilot session's tracked PRs and native stacks in Herdr on demand.
+disable-model-invocation: true
+---
+
+Resolve `../../scripts/pr_tracker.py` relative to this skill's base directory, not the working directory. Run it with Python 3 and the `refresh` argument. Quote the resolved script path.
+
+The script uses `COPILOT_AGENT_SESSION_ID` to identify this session. Do not guess a session ID or use another session's file. It requires a Herdr pane.
+
+Read the JSON output and any stderr. If `refreshed` is true, report the tracked count and that the first eight PRs are reported to Herdr. If it is false or the command fails, explain the failure rather than claiming the refresh succeeded. Do not change files or retry by hand.

@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import stat
@@ -7,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from contextlib import redirect_stdout
 from unittest import mock
 
 
@@ -214,6 +216,82 @@ class PersistenceTests(unittest.TestCase):
     def details(self, states):
         return {("acme/app", n): {"title": f"T{n}", "base": "main", "head": f"h{n}", "state": state}
                 for n, state in states.items()}
+
+    def manual_command(self, *args, session="session-1"):
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, {"COPILOT_AGENT_SESSION_ID": session}), redirect_stdout(output):
+            code = pr_tracker.main(args)
+        return code, json.loads(output.getvalue()) if output.getvalue() else None
+
+    def test_manual_list_includes_overflow_without_refreshing_or_changing_prs(self):
+        path = self.write_state(*range(1, 13))
+        saved = path.read_text()
+        (self.directory / "another-session.json").write_text(json.dumps([
+            {"repo": "other/repo", "number": 99}]))
+
+        code, result = self.manual_command("list")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(result["sessionId"], "session-1")
+        self.assertEqual([pr["number"] for pr in result["prs"]], list(range(1, 13)))
+        self.assertEqual(path.read_text(), saved)
+        self.command.assert_not_called()
+        self.refresh.assert_not_called()
+        self.stacks.assert_not_called()
+
+    def test_manual_add_discovers_stack_and_deduplicates(self):
+        self.stacks.return_value = [1, 2, 3]
+        self.refresh.return_value = self.details({1: "OPEN", 2: "OPEN", 3: "OPEN"})
+
+        code, result = self.manual_command("add", "https://github.com/acme/app/pull/2")
+
+        self.assertEqual(code, 0)
+        self.assertTrue(result["refreshed"])
+        self.assertEqual([pr["number"] for pr in result["prs"]], [1, 2, 3])
+        code, result = self.manual_command("add", "https://github.com/ACME/app/pull/2")
+        self.assertEqual(code, 0)
+        self.assertEqual([pr["number"] for pr in result["prs"]], [1, 2, 3])
+
+    def test_manual_refresh_reconciles_and_reports(self):
+        self.write_state(1)
+        self.stacks.return_value = [1, 2, 3]
+        self.refresh.return_value = self.details({1: "MERGED", 2: "OPEN", 3: "OPEN"})
+
+        code, result = self.manual_command("refresh")
+
+        self.assertEqual(code, 0)
+        self.assertTrue(result["refreshed"])
+        self.assertEqual([pr["number"] for pr in result["prs"]], [2, 3])
+        self.assertIn("pr1=acme/app#2 · T2", self.command.call_args.args[0])
+
+    def test_manual_add_saves_pr_but_reports_refresh_failure(self):
+        self.write_state(1)
+        self.refresh.side_effect = subprocess.CalledProcessError(1, "gh")
+
+        with mock.patch("sys.stderr"):
+            code, result = self.manual_command("add", "https://github.com/acme/app/pull/2")
+
+        self.assertEqual(code, 1)
+        self.assertFalse(result["refreshed"])
+        self.assertEqual([pr["number"] for pr in result["prs"]], [1, 2])
+        self.assertEqual(json.loads((self.directory / "session-1.json").read_text()), result["prs"])
+
+    def test_manual_commands_reject_bad_inputs_without_side_effects(self):
+        cases = [
+            (("list",), {"session": ""}, {}),
+            (("refresh",), {"session": "../other"}, {}),
+            (("refresh",), {}, {"HERDR_ENV": "0"}),
+            (("add", "https://github.com/acme/app/pull/2;echo"), {}, {}),
+            (("add", "https://other.example/acme/app/pull/2"), {}, {}),
+        ]
+        for args, kwargs, env in cases:
+            with self.subTest(args=args, kwargs=kwargs, env=env):
+                with mock.patch.dict(os.environ, env), mock.patch("sys.stderr"):
+                    code, result = self.manual_command(*args, **kwargs)
+                self.assertEqual(code, 1)
+                self.assertIsNone(result)
+                self.assertFalse(self.directory.exists())
+                self.command.assert_not_called()
 
     def test_merged_seed_discovers_open_stack_members_in_native_order(self):
         path = self.write_state(9, 10)

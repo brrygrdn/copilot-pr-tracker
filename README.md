@@ -22,6 +22,18 @@ To try a local checkout without installing it, start Copilot with `copilot --plu
 
 If you used the earlier global prototype, move `~/.copilot/hooks/herdr-prs.json` out of the hooks directory before enabling the plugin. The plugin reuses its saved session data; the old Python script and state files do not need to be removed. Restart or resume Copilot sessions to load the plugin and restore their PR rows.
 
+## Slash commands
+
+These commands act on the current Copilot session, identified by `COPILOT_AGENT_SESSION_ID`. They are user-invoked skills: Copilot runs the tracker script and explains its output.
+
+| Command | Behaviour |
+| --- | --- |
+| `/copilot-pr-tracker:refresh` | Refresh saved PRs and native stacks from GitHub, save the result, and update Herdr. |
+| `/copilot-pr-tracker:add https://github.com/owner/repo/pull/123` | Save a PR manually, then refresh it and discover its native stack. Duplicates are ignored; merged/closed PRs are removed during reconciliation. |
+| `/copilot-pr-tracker:list` | Show every saved PR, including full titles and branches, without contacting GitHub. Not limited to the eight sidebar rows. |
+
+Refresh and add require a Herdr pane. If GitHub cannot be reached, an added PR remains saved, but the command reports that its refresh failed. Listing reads the saved data as-is; run refresh first if you need current GitHub data.
+
 ## Herdr setup
 
 Add or merge this into `~/.config/herdr/config.toml`. If you already have a Copilot row layout, replace that layout rather than adding a second `copilot` entry. Adjust the colors and other rows to taste.
@@ -61,7 +73,7 @@ The plugin records successful `gh pr create` shell calls and GitHub MCP `create_
 
 When a session ends, its sidebar rows are cleared so the next session in that pane does not inherit them. The saved PR list is kept and restored when that session resumes. A forced termination cannot run the cleanup hook; any leftover rows are cleared when the next session's startup hook runs.
 
-On session start or resume, and after a new PR is recorded, it reconciles the saved list with GitHub using `gh`:
+On session start or resume, after a new PR is recorded, and when a manual refresh or add is requested, it reconciles the saved list with GitHub using `gh`:
 
 - Each saved PR is looked up in GitHub's [native stacks](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests-apis-and-webhooks). Open stack members the session missed are added, in native base-to-tip order, even when the saved PR has since merged.
 - Merged and closed PRs are removed, including standalone ones. When rows are removed, saved PRs beyond the first eight move up into view.
@@ -73,9 +85,9 @@ State is stored in `${XDG_STATE_HOME:-$HOME/.local/state}/herdr-copilot-prs` and
 
 ## Limits
 
-Tracking is best-effort, not a complete PR audit. PRs created in a browser, via `gh api`, on GitHub Enterprise, in background commands whose output appears later, or through unrecognized shell wrappers are not captured. PRs created before the plugin was enabled are not discovered unless already saved by the prototype.
+Tracking is best-effort, not a complete PR audit. PRs created in a browser, via `gh api`, on GitHub Enterprise, in background commands whose output appears later, or through unrecognized shell wrappers are not captured. PRs created before the plugin was enabled are not discovered unless already saved by the prototype. Use the add command for missed github.com PRs.
 
-Changes on GitHub (titles, stack membership, merges) are reflected at the next session start or captured creation, not continuously. Stacks that are not registered as GitHub native stacks are not expanded. A saved PR that has been deleted or become inaccessible blocks reconciliation for that session until it is removed from the state file. Herdr truncates metadata values to 80 characters, so exceptionally long repository names may prevent the keybinding from reconstructing the URL.
+Changes on GitHub (titles, stack membership, merges) are reflected at the next refresh, not continuously. Stacks that are not registered as GitHub native stacks are not expanded. A saved PR that has been deleted or become inaccessible blocks reconciliation for that session until it is removed from the state file. Herdr truncates metadata values to 80 characters, so exceptionally long repository names may prevent the keybinding from reconstructing the URL.
 
 ## Development
 
