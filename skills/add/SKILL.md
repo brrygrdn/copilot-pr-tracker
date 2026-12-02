@@ -10,4 +10,4 @@ Resolve `../../scripts/pr_tracker.py` relative to this skill's base directory, n
 
 The script uses `COPILOT_AGENT_SESSION_ID` to identify this session. Do not guess a session ID or use another session's file. It requires a Herdr pane.
 
-The PR is saved before reconciliation, which discovers open native stack members, removes merged/closed PRs, and deduplicates entries. Read the JSON output and stderr. Confirm whether the requested PR remains tracked; do not claim a merged/closed PR was retained. If `refreshed` is false, say that the URL was recorded but refresh did not complete. On any other failure, report it without claiming success. Do not edit the state file directly.
+The PR is saved before reconciliation, which discovers open native stack members, removes merged/closed PRs, and deduplicates entries. Read the JSON output and stderr. Confirm whether the requested PR remains tracked; do not claim a merged/closed PR was retained. Report if either `refreshed` or `statusRefreshed` is false. On any other failure, report it without claiming success. Do not edit the state file directly.

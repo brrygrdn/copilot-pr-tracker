@@ -21,6 +21,7 @@ SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_]*))")
 SLOTS = 8
+STATUSES = {"unknown", "review", "ready", "draft", "checks", "blocked"}
 # Leaves headroom inside the 30-second hook timeout.
 NETWORK_BUDGET = 20
 
@@ -170,6 +171,8 @@ def load_prs(path):
             or isinstance(pr["number"], bool)
             or pr["number"] < 1
             or any(not isinstance(pr.get(key, ""), str) for key in ("title", "base", "head"))
+            or not isinstance(pr.get("status", "unknown"), str)
+            or pr.get("status", "unknown") not in STATUSES
         ):
             raise ValueError("invalid stored PR")
     return data
@@ -188,20 +191,37 @@ def save_prs(path, prs):
             os.unlink(name)
 
 
-def report(prs):
-    pane = os.environ["HERDR_PANE_ID"]
+def active_session(path):
+    try:
+        return json.loads(path.with_suffix(".active").read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def mark_session(path):
+    active = {"pane": os.environ["HERDR_PANE_ID"], "socket": os.environ.get("HERDR_SOCKET_PATH"),
+              "started": time.monotonic_ns()}
+    fd = os.open(path.with_suffix(".active"), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as output:
+        os.fchmod(output.fileno(), 0o600)
+        json.dump(active, output)
+
+
+def report(prs, pane=None, sequence=None, socket=None):
+    pane = pane or os.environ["HERDR_PANE_ID"]
     command = [os.environ.get("HERDR_BIN_PATH") or "herdr", "pane", "report-metadata", pane,
-               "--source", "copilot-pr-tracker"]
+               "--source", "copilot-pr-tracker", "--seq", str(sequence or time.monotonic_ns())]
     for index in range(SLOTS):
         if index < len(prs):
             pr = prs[index]
-            label = f"{pr['repo']}#{pr['number']}"
+            label = f"[{pr.get('status', 'unknown')}] {pr['repo']}#{pr['number']}"
             if pr.get("title"):
                 label += f" · {pr['title']}"
             command.extend(["--token", f"pr{index + 1}={label}"])
         else:
             command.extend(["--clear-token", f"pr{index + 1}"])
-    subprocess.run(command, capture_output=True, check=True, timeout=5)
+    options = {"env": dict(os.environ, HERDR_SOCKET_PATH=socket)} if socket else {}
+    subprocess.run(command, capture_output=True, check=True, timeout=5, **options)
 
 
 def remaining(deadline):
@@ -253,6 +273,7 @@ def refresh_details(prs, deadline):
 def reconcile(prs, deadline):
     """Return the open PRs with native stacks expanded, or raise if any lookup is incomplete."""
     groups = {}
+    previous = {(pr["repo"].lower(), pr["number"]): pr for pr in prs}
     for pr in prs:
         key = (pr["repo"].lower(), pr["number"])
         if key not in groups:
@@ -279,6 +300,9 @@ def reconcile(prs, deadline):
             raise ValueError("incomplete PR details")
         if update["state"] == "OPEN":
             pr.update({k: v for k, v in update.items() if k != "state"})
+            old = previous.get((pr["repo"].lower(), pr["number"]))
+            if old and "status" in old and old.get("base") == pr["base"] and old.get("head") == pr["head"]:
+                pr["status"] = old["status"]
             result.append(pr)
 
     # Branch order handles unregistered chains; native membership wins where it exists.
@@ -299,28 +323,42 @@ def reconcile(prs, deadline):
 def handle_event(event, payload):
     if os.environ.get("HERDR_ENV") != "1" or not os.environ.get("HERDR_PANE_ID"):
         return
-    if event == "session-end":
-        report([])
-        return
     session = payload.get("sessionId")
+    if event == "session-end":
+        with locked_store(session) as path:
+            active = active_session(path)
+            if (isinstance(active, dict) and active.get("pane") == os.environ["HERDR_PANE_ID"]
+                    and active.get("socket") == os.environ.get("HERDR_SOCKET_PATH")):
+                path.with_suffix(".active").unlink(missing_ok=True)
+            report([])
+        return
     refs = created_prs(payload) if event == "post-tool" else []
     if event == "post-tool" and not refs:
         return
     if event not in {"post-tool", "session-start"}:
         raise ValueError("invalid event")
-    update_session(session, refs)
+    if event == "session-start":
+        with locked_store(session) as path:
+            mark_session(path)
+    update_session(session, refs, reset_status=event == "session-start")
 
 
-def update_session(session, refs=()):
+def update_session(session, refs=(), reset_status=False):
     with locked_store(session) as path:
         prs = load_prs(path)
+        changed = False
+        if reset_status:
+            for pr in prs:
+                if "status" in pr:
+                    del pr["status"]
+                    changed = True
         known = {(p["repo"].lower(), p["number"]) for p in prs}
         for repo, number in refs:
             if (repo.lower(), number) not in known:
                 prs.append({"repo": repo, "number": number, "title": "", "base": "", "head": ""})
                 known.add((repo.lower(), number))
         prs = stack_order(prs)
-        if refs:
+        if refs or changed:
             save_prs(path, prs)
         snapshot = load_prs(path)
         report(prs)
@@ -371,10 +409,12 @@ def main(argv=None):
                     raise ValueError("expected a github.com PR URL: https://github.com/owner/repo/pull/123")
                 refs.append(ref)
             result["refreshed"] = update_session(session, refs)
+            import pr_status
+            result["statusRefreshed"] = pr_status.poll_current(session)
         with locked_store(session) as path:
             result["prs"] = load_prs(path)
         print(json.dumps(result, indent=2))
-        return 0 if result.get("refreshed", True) else 1
+        return 0 if result.get("refreshed", True) and result.get("statusRefreshed", True) else 1
     except Exception as error:
         message = "could not update PR metadata" if hook else str(error)
         print(f"copilot-pr-tracker: {type(error).__name__}: {message}", file=sys.stderr)

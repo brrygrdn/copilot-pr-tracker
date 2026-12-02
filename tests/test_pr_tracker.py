@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import pr_tracker
+import pr_status
 
 
 def shell_event(command, output):
@@ -107,6 +108,9 @@ class PersistenceTests(unittest.TestCase):
         self.stacks_patch = mock.patch.object(pr_tracker, "stack_members", return_value=[])
         self.stacks = self.stacks_patch.start()
         self.addCleanup(self.stacks_patch.stop)
+        self.status_patch = mock.patch.object(pr_status, "poll_current", return_value=True)
+        self.status_patch.start()
+        self.addCleanup(self.status_patch.stop)
         self.directory = Path(self.temporary.name) / "herdr-copilot-prs"
 
     def test_restores_existing_state_and_clears_unused_slots_without_expiry(self):
@@ -116,7 +120,7 @@ class PersistenceTests(unittest.TestCase):
         path.chmod(0o644)
         pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
         command = self.command.call_args.args[0]
-        self.assertIn("pr1=acme/app#1 · A", command)
+        self.assertIn("pr1=[unknown] acme/app#1 · A", command)
         self.assertIn("pr2", command[command.index("--clear-token") + 1:])
         self.assertNotIn("--ttl-ms", command)
         self.assertEqual(stat.S_IMODE(self.directory.stat().st_mode), 0o700)
@@ -132,7 +136,7 @@ class PersistenceTests(unittest.TestCase):
         path = self.write_state(42)
         self.refresh.return_value = self.details({42: "OPEN"})
         pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
-        self.assertIn("pr1=acme/app#42", self.command.call_args_list[0].args[0])
+        self.assertIn("pr1=[unknown] acme/app#42", self.command.call_args_list[0].args[0])
         saved = path.read_text()
         self.refresh.reset_mock()
         self.stacks.reset_mock()
@@ -149,7 +153,7 @@ class PersistenceTests(unittest.TestCase):
         pr_tracker.handle_event("session-start", {"sessionId": "new-session"})
         self.assertEqual(self.command.call_args.args[0].count("--clear-token"), 8)
         pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
-        self.assertIn("pr1=acme/app#42 · T42", self.command.call_args.args[0])
+        self.assertIn("pr1=[unknown] acme/app#42 · T42", self.command.call_args.args[0])
 
     def test_records_and_deduplicates_without_herdr_expiry(self):
         event = shell_event("gh pr create", "https://github.com/acme/app/pull/42")
@@ -160,7 +164,7 @@ class PersistenceTests(unittest.TestCase):
         data = json.loads(path.read_text())
         self.assertEqual([(pr["repo"], pr["number"]) for pr in data], [("acme/app", 42)])
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        self.assertIn("pr1=acme/app#42", self.command.call_args.args[0])
+        self.assertIn("pr1=[unknown] acme/app#42", self.command.call_args.args[0])
 
     def test_no_side_effects_outside_herdr(self):
         with mock.patch.dict(os.environ, {"HERDR_ENV": "0"}):
@@ -194,7 +198,7 @@ class PersistenceTests(unittest.TestCase):
         }
         pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
         self.assertEqual([pr["number"] for pr in json.loads(path.read_text())], [1, 2])
-        self.assertIn("pr2=acme/app#2 · Updated", self.command.call_args.args[0])
+        self.assertIn("pr2=[unknown] acme/app#2 · Updated", self.command.call_args.args[0])
 
     def test_refresh_failure_keeps_new_pr(self):
         self.refresh.side_effect = subprocess.CalledProcessError(1, "gh")
@@ -262,7 +266,16 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(result["refreshed"])
         self.assertEqual([pr["number"] for pr in result["prs"]], [2, 3])
-        self.assertIn("pr1=acme/app#2 · T2", self.command.call_args.args[0])
+        self.assertIn("pr1=[unknown] acme/app#2 · T2", self.command.call_args.args[0])
+
+    def test_manual_refresh_reports_status_failure_separately(self):
+        self.write_state(1)
+        self.refresh.return_value = self.details({1: "OPEN"})
+        with mock.patch.object(pr_status, "poll_current", return_value=False):
+            code, result = self.manual_command("refresh")
+        self.assertEqual(code, 1)
+        self.assertTrue(result["refreshed"])
+        self.assertFalse(result["statusRefreshed"])
 
     def test_manual_add_saves_pr_but_reports_refresh_failure(self):
         self.write_state(1)
@@ -301,7 +314,7 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual([pr["number"] for pr in json.loads(path.read_text())], [9, 13, 11, 12])
         self.assertNotIn("state", json.loads(path.read_text())[0])
         self.assertEqual(self.stacks.call_count, 2)
-        self.assertIn("pr2=acme/app#13 · T13", self.command.call_args.args[0])
+        self.assertIn("pr2=[unknown] acme/app#13 · T13", self.command.call_args.args[0])
 
     def test_removes_terminal_prs_and_clears_all_slots(self):
         path = self.write_state(1, 2)
@@ -315,7 +328,32 @@ class PersistenceTests(unittest.TestCase):
         self.refresh.return_value = self.details({n: "MERGED" if n < 3 else "OPEN" for n in range(1, 11)})
         pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
         command = self.command.call_args.args[0]
-        self.assertIn("pr8=acme/app#10 · T10", command)
+        self.assertIn("pr8=[unknown] acme/app#10 · T10", command)
+
+    def test_reconciliation_preserves_status_only_when_branches_match(self):
+        path = self.write_state(1, 2)
+        prs = json.loads(path.read_text())
+        for pr in prs:
+            pr.update(base="main", head=f"h{pr['number']}", status="ready")
+        path.write_text(json.dumps(prs))
+        self.refresh.return_value = self.details({1: "OPEN", 2: "OPEN"})
+        self.refresh.return_value[("acme/app", 2)]["head"] = "new"
+        pr_tracker.update_session("session-1")
+        result = json.loads(path.read_text())
+        self.assertEqual(result[0]["status"], "ready")
+        self.assertNotIn("status", result[1])
+        self.assertIn("pr1=[ready] acme/app#1 · T1", self.command.call_args.args[0])
+
+    def test_resume_discards_cached_status(self):
+        path = self.write_state(1)
+        prs = json.loads(path.read_text())
+        prs[0]["status"] = "ready"
+        path.write_text(json.dumps(prs))
+        self.refresh.side_effect = subprocess.CalledProcessError(1, "gh")
+        with mock.patch("sys.stderr"):
+            pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        self.assertNotIn("status", json.loads(path.read_text())[0])
+        self.assertIn("pr1=[unknown] acme/app#1", self.command.call_args.args[0])
 
     def test_incomplete_lookups_keep_saved_list(self):
         failures = [

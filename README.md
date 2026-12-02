@@ -28,7 +28,7 @@ These commands act on the current Copilot session, identified by `COPILOT_AGENT_
 
 | Command | Behaviour |
 | --- | --- |
-| `/copilot-pr-tracker:refresh` | Refresh saved PRs and native stacks from GitHub, save the result, and update Herdr. |
+| `/copilot-pr-tracker:refresh` | Refresh saved PRs, native stacks and visible PR statuses from GitHub, and update Herdr. |
 | `/copilot-pr-tracker:add https://github.com/owner/repo/pull/123` | Save a PR manually, then refresh it and discover its native stack. Duplicates are ignored; merged/closed PRs are removed during reconciliation. |
 | `/copilot-pr-tracker:list` | Show every saved PR, including full titles and branches, without contacting GitHub. Not limited to the eight sidebar rows. |
 
@@ -43,14 +43,14 @@ Add or merge this into `~/.config/herdr/config.toml`. If you already have a Copi
 copilot = [
   ["state_icon", "agent", "state_text"],
   ["terminal_title_stripped"],
-  [{ token = "$pr1", fg = "#268bd2" }],
-  [{ token = "$pr2", fg = "#268bd2" }],
-  [{ token = "$pr3", fg = "#268bd2" }],
-  [{ token = "$pr4", fg = "#268bd2" }],
-  [{ token = "$pr5", fg = "#268bd2" }],
-  [{ token = "$pr6", fg = "#268bd2" }],
-  [{ token = "$pr7", fg = "#268bd2" }],
-  [{ token = "$pr8", fg = "#268bd2" }],
+  [{ token = "$pr1", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr2", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr3", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr4", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr5", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr6", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr7", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr8", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
   ["workspace", "tab"],
 ]
 ```
@@ -61,11 +61,26 @@ Optionally add this macOS keybinding to open the first listed PR for the active 
 [[keys.command]]
 key = "prefix+shift+o"
 type = "shell"
-command = '''url=$("$HERDR_BIN_PATH" pane get "$HERDR_ACTIVE_PANE_ID" | jq -er '.result.pane.tokens.pr1 // "" | capture("^(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?<number>[1-9][0-9]*)(?:\\s|$)") | "https://github.com/\(.repo)/pull/\(.number)"') && open "$url"'''
+command = '''url=$("$HERDR_BIN_PATH" pane get "$HERDR_ACTIVE_PANE_ID" | jq -er '.result.pane.tokens.pr1 // "" | capture("^(?:\\[[a-z]+\\] )?(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?<number>[1-9][0-9]*)(?:\\s|$)") | "https://github.com/\(.repo)/pull/\(.number)"') && open "$url"'''
 description = "Open base PR in stack"
 ```
 
 On Linux, replace `open` with `xdg-open`. Run `herdr server reload-config` or restart Herdr to apply the configuration. The tracker reserves pane metadata tokens `pr1` through `pr8`.
+
+## Periodic status updates
+
+Run one shared updater every 15 minutes using your user crontab (`crontab -e`). Replace the path with the installed plugin's absolute path and make sure `PATH` includes `herdr`, `gh`, and `python3`:
+
+```cron
+PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+*/15 * * * * python3 "/path/to/copilot-pr-tracker/scripts/pr_status.py" 2>> "$HOME/.copilot/pr-tracker-poll.log"
+```
+
+The updater reads active local Herdr sessions, checks the first eight saved PRs per Copilot session, and updates their rows. A session must start or resume with this plugin version before it can be polled. It skips overlapping runs and panes whose session identity changed. If a displayed PR closes or merges, it reconciles the stack and checks the newly visible PRs.
+
+Rows show their status as well as a colour: blue `[review]` needs review, green `[ready]` is mergeable, grey `[draft]` is a draft, yellow `[checks]` has pending required checks, and red `[blocked]` has a conflict or failing required check. Draft takes precedence over other states. Grey `[unknown]` means GitHub could not establish the status; it is also shown until the first poll. Optional checks do not affect the colour.
+
+Colours reflect the most recent successful poll, not live data. A failed poll marks affected rows unknown; if the scheduler stops, the last status can become stale. The manual refresh and add commands also update visible PR statuses.
 
 ## How it works
 
@@ -81,13 +96,13 @@ On session start or resume, after a new PR is recorded, and when a manual refres
 
 Reconciliation is all-or-nothing. If any lookup fails, times out or returns unexpected data, the saved list is left unchanged and the next refresh tries again. A newly created PR is always saved before any network call. If another hook changes the list during a refresh, the stale result is discarded.
 
-State is stored in `${XDG_STATE_HOME:-$HOME/.local/state}/herdr-copilot-prs` and includes repository names, PR numbers, titles, and branch names. The plugin restricts its state directory to `0700` and files it accesses to `0600`. Existing prototype files gain these protections as sessions are loaded.
+State is stored in `${XDG_STATE_HOME:-$HOME/.local/state}/herdr-copilot-prs` and includes repository names, PR numbers, titles, branch names, and cached statuses. The plugin restricts its state directory to `0700` and files it accesses to `0600`. Existing prototype files gain these protections as sessions are loaded.
 
 ## Limits
 
 Tracking is best-effort, not a complete PR audit. PRs created in a browser, via `gh api`, on GitHub Enterprise, in background commands whose output appears later, or through unrecognized shell wrappers are not captured. PRs created before the plugin was enabled are not discovered unless already saved by the prototype. Use the add command for missed github.com PRs.
 
-Changes on GitHub (titles, stack membership, merges) are reflected at the next refresh, not continuously. Stacks that are not registered as GitHub native stacks are not expanded. A saved PR that has been deleted or become inaccessible blocks reconciliation for that session until it is removed from the state file. Herdr truncates metadata values to 80 characters, so exceptionally long repository names may prevent the keybinding from reconstructing the URL.
+Stack membership and titles are refreshed on the usual triggers; the poll also reconciles when a visible PR closes or merges. Stacks that are not registered as GitHub native stacks are not expanded. A saved PR that has been deleted or become inaccessible blocks reconciliation for that session until it is removed from the state file. Herdr truncates metadata values to 80 characters, so exceptionally long repository names may prevent the keybinding from reconstructing the URL.
 
 ## Development
 
