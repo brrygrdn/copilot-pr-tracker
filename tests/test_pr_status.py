@@ -202,6 +202,11 @@ class PollTests(unittest.TestCase):
             pr_status.poll_agent(self.server, self.agent)
         self.assertEqual(json.loads(self.path.read_text()), [dict(promoted, status="checks")])
 
+    def test_updater_exits_nonzero_when_a_status_poll_fails(self):
+        with mock.patch.object(pr_status, "herdr", side_effect=[
+            {"sessions": [dict(self.server, running=True)]}, {"result": {"agents": [self.agent]}}
+        ]), mock.patch.object(pr_status, "poll_agent", return_value=False):
+            self.assertEqual(pr_status.main(), 1)
 
 class IntegrationTests(unittest.TestCase):
     def test_start_poll_refresh_and_end_with_isolated_tools(self):

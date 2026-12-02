@@ -150,12 +150,12 @@ def poll_agent(server, agent, deadline=None):
     session = copilot_session(agent)
     pane, terminal = agent.get("pane_id"), agent.get("terminal_id")
     if not session or not isinstance(pane, str) or not isinstance(terminal, str):
-        return False
+        return True
     sequence = time.monotonic_ns()
     with pr_tracker.locked_store(session) as path:
         active = pr_tracker.active_session(path)
         if not isinstance(active, dict) or active.get("pane") != pane or active.get("socket") != server["socket_path"]:
-            return False
+            return True
         snapshot = pr_tracker.load_prs(path)
     if not snapshot:
         return True
@@ -177,10 +177,10 @@ def poll_agent(server, agent, deadline=None):
 
     with pr_tracker.locked_store(session) as path:
         if pr_tracker.active_session(path) != active or pr_tracker.load_prs(path) != snapshot:
-            return False
+            return True
         current = herdr("--session", server["name"], "pane", "get", pane, deadline=deadline)["result"]["pane"]
         if copilot_session(current) != session or current.get("terminal_id") != terminal:
-            return False
+            return True
         candidate = [dict(pr) for pr in candidate]
         for pr in candidate[:pr_tracker.SLOTS]:
             status = statuses.get((pr["repo"].lower(), pr["number"]), "unknown")
@@ -218,8 +218,9 @@ def main():
         try:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return
+            return 0
         sessions = herdr("session", "list", "--json")["sessions"]
+        failed = False
         for server in sessions:
             if not server.get("running") or not server.get("socket_path"):
                 continue
@@ -227,16 +228,20 @@ def main():
                 agents = herdr("--session", server["name"], "agent", "list")["result"]["agents"]
                 for agent in agents:
                     try:
-                        poll_agent(server, agent)
+                        if not poll_agent(server, agent):
+                            failed = True
                     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-                        print(f"copilot-pr-tracker: could not update pane: {type(error).__name__}", file=sys.stderr)
+                        print(f"copilot-pr-tracker: could not update pane: {error_detail(error)}", file=sys.stderr)
+                        failed = True
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-                print(f"copilot-pr-tracker: could not list agents: {type(error).__name__}", file=sys.stderr)
+                print(f"copilot-pr-tracker: could not list agents: {error_detail(error)}", file=sys.stderr)
+                failed = True
+        return 1 if failed else 0
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-        print(f"copilot-pr-tracker: poll failed: {type(error).__name__}", file=sys.stderr)
+        print(f"copilot-pr-tracker: poll failed: {error_detail(error)}", file=sys.stderr)
         sys.exit(1)

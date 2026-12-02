@@ -69,12 +69,47 @@ On Linux, replace `open` with `xdg-open`. Run `herdr server reload-config` or re
 
 ## Periodic status updates
 
-Run one shared updater every 15 minutes using your user crontab (`crontab -e`). Replace the path with the installed plugin's absolute path and make sure `PATH` includes `herdr`, `gh`, and `python3`:
+Run one shared updater every 15 minutes. On macOS, use a user LaunchAgent so `gh` can access credentials in the logged-in user's Keychain. Replace the example paths with absolute paths on your machine, create the log directory, and save this as `~/Library/LaunchAgents/com.example.copilot-pr-tracker.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.example.copilot-pr-tracker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/python3</string>
+    <string>/absolute/path/to/installed-plugin/scripts/pr_status.py</string>
+  </array>
+  <key>StartInterval</key><integer>900</integer>
+  <key>RunAtLoad</key><true/>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>GH_PROMPT_DISABLED</key><string>1</string>
+  </dict>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>/absolute/path/to/herdr-copilot-prs/poll.log</string>
+</dict>
+</plist>
+```
+
+Create the state/log directory before loading the agent, then load it into the current user's GUI session:
+
+```sh
+mkdir -p "$HOME/.local/state/herdr-copilot-prs"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.example.copilot-pr-tracker.plist"
+```
+
+To remove it, run `launchctl bootout "gui/$(id -u)/com.example.copilot-pr-tracker"` and delete the plist. If you prefer cron, use this on Linux and make sure the scheduled user's `gh` credentials are available to non-interactive jobs:
 
 ```cron
-PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
-*/15 * * * * python3 "/path/to/copilot-pr-tracker/scripts/pr_status.py" 2>> "$HOME/.copilot/pr-tracker-poll.log"
+PATH=/usr/local/bin:/usr/bin:/bin
+*/15 * * * * python3 "/absolute/path/to/installed-plugin/scripts/pr_status.py" 2>> "$HOME/.local/state/herdr-copilot-prs/poll.log"
 ```
+
+Use only one scheduler for a given installation; running both can cause overlapping polls. The updater also skips a run if another one is already active.
 
 The updater reads active local Herdr sessions, checks the first eight saved PRs per Copilot session, and updates their rows. A session must start or resume with this plugin version before it can be polled. It skips overlapping runs and panes whose session identity changed. If a displayed PR closes or merges, it reconciles the stack and checks the newly visible PRs.
 
