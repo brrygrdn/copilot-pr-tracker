@@ -126,6 +126,29 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(command.count("--clear-token"), 8)
         self.assertIn("pr1", command)
 
+    def test_session_end_clears_pane_but_preserves_prs_for_resume(self):
+        path = self.write_state(42)
+        self.refresh.return_value = self.details({42: "OPEN"})
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        self.assertIn("pr1=acme/app#42", self.command.call_args_list[0].args[0])
+        saved = path.read_text()
+        self.refresh.reset_mock()
+        self.stacks.reset_mock()
+
+        pr_tracker.handle_event("session-end", {"sessionId": "session-1"})
+
+        command = self.command.call_args.args[0]
+        self.assertEqual(command.count("--clear-token"), 8)
+        self.assertNotIn("--token", command)
+        self.assertEqual(path.read_text(), saved)
+        self.refresh.assert_not_called()
+        self.stacks.assert_not_called()
+
+        pr_tracker.handle_event("session-start", {"sessionId": "new-session"})
+        self.assertEqual(self.command.call_args.args[0].count("--clear-token"), 8)
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        self.assertIn("pr1=acme/app#42 · T42", self.command.call_args.args[0])
+
     def test_records_and_deduplicates_without_herdr_expiry(self):
         event = shell_event("gh pr create", "https://github.com/acme/app/pull/42")
         event["sessionId"] = "session-1"
@@ -140,6 +163,7 @@ class PersistenceTests(unittest.TestCase):
     def test_no_side_effects_outside_herdr(self):
         with mock.patch.dict(os.environ, {"HERDR_ENV": "0"}):
             pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+            pr_tracker.handle_event("session-end", {"sessionId": "session-1"})
         self.assertFalse(self.directory.exists())
         self.command.assert_not_called()
 

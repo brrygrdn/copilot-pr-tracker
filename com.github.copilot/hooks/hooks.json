@@ -8,6 +8,13 @@
         "timeoutSec": 30
       }
     ],
+    "sessionEnd": [
+      {
+        "type": "command",
+        "bash": "python3 \"$COPILOT_PLUGIN_ROOT/scripts/pr_tracker.py\" session-end",
+        "timeoutSec": 30
+      }
+    ],
     "postToolUse": [
       {
         "type": "command",

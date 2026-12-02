@@ -59,6 +59,8 @@ On Linux, replace `open` with `xdg-open`. Run `herdr server reload-config` or re
 
 The plugin records successful `gh pr create` shell calls and GitHub MCP `create_pull_request` calls made by Copilot inside Herdr. It saves the resulting github.com PR URLs per Copilot session and reports up to eight rows without a metadata expiry. Extra PRs remain saved even when they do not fit in the sidebar.
 
+When a session ends, its sidebar rows are cleared so the next session in that pane does not inherit them. The saved PR list is kept and restored when that session resumes. A forced termination cannot run the cleanup hook; any leftover rows are cleared when the next session's startup hook runs.
+
 On session start or resume, and after a new PR is recorded, it reconciles the saved list with GitHub using `gh`:
 
 - Each saved PR is looked up in GitHub's [native stacks](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests-apis-and-webhooks). Open stack members the session missed are added, in native base-to-tip order, even when the saved PR has since merged.

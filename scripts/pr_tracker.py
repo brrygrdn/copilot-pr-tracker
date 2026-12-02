@@ -298,6 +298,9 @@ def reconcile(prs, deadline):
 def handle_event(event, payload):
     if os.environ.get("HERDR_ENV") != "1" or not os.environ.get("HERDR_PANE_ID"):
         return
+    if event == "session-end":
+        report([])
+        return
     session = payload.get("sessionId")
     refs = created_prs(payload) if event == "post-tool" else []
     if event == "post-tool" and not refs:
