@@ -109,7 +109,7 @@ class PersistenceTests(unittest.TestCase):
         self.stacks = self.stacks_patch.start()
         self.addCleanup(self.stacks_patch.stop)
         self.status_patch = mock.patch.object(pr_status, "poll_current", return_value=True)
-        self.status_patch.start()
+        self.status = self.status_patch.start()
         self.addCleanup(self.status_patch.stop)
         self.directory = Path(self.temporary.name) / "herdr-copilot-prs"
 
@@ -165,6 +165,15 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual([(pr["repo"], pr["number"]) for pr in data], [("acme/app", 42)])
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertIn("pr1=[unknown] acme/app#42", self.command.call_args.args[0])
+
+    def test_start_and_pr_capture_refresh_status_immediately(self):
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        self.status.assert_called_once_with("session-1", timeout=6)
+        self.status.reset_mock()
+        event = shell_event("gh pr create", "https://github.com/acme/app/pull/42")
+        event["sessionId"] = "session-1"
+        pr_tracker.handle_event("post-tool", event)
+        self.status.assert_called_once_with("session-1", timeout=6)
 
     def test_no_side_effects_outside_herdr(self):
         with mock.patch.dict(os.environ, {"HERDR_ENV": "0"}):

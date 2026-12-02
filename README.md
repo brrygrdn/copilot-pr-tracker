@@ -78,9 +78,9 @@ PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 
 The updater reads active local Herdr sessions, checks the first eight saved PRs per Copilot session, and updates their rows. A session must start or resume with this plugin version before it can be polled. It skips overlapping runs and panes whose session identity changed. If a displayed PR closes or merges, it reconciles the stack and checks the newly visible PRs.
 
-Rows show their status as well as a colour: blue `[review]` needs review, green `[ready]` is mergeable, grey `[draft]` is a draft, yellow `[checks]` has pending required checks, and red `[blocked]` has a conflict or failing required check. Draft takes precedence over other states. Grey `[unknown]` means GitHub could not establish the status; it is also shown until the first poll. Optional checks do not affect the colour.
+Rows show their status as well as a colour: blue `[review]` needs review, green `[ready]` is mergeable, grey `[draft]` is a draft, yellow `[checks]` has pending required checks, and red `[blocked]` has a conflict or failing required check. Draft takes precedence over other states. Grey `[unknown]` means GitHub could not establish the status; it is also shown until the first poll. Session start/resume and newly captured PRs trigger an immediate status refresh, and failed GitHub status requests are retried once. Optional checks do not affect the colour.
 
-Colours reflect the most recent successful poll, not live data. A failed poll marks affected rows unknown; if the scheduler stops, the last status can become stale. The manual refresh and add commands also update visible PR statuses.
+Colours reflect the most recent successful poll, not live data. If both attempts fail, the poll log includes the GitHub CLI error and affected rows become unknown; if the scheduler stops, the last status can become stale. The manual refresh and add commands also update visible PR statuses.
 
 ## How it works
 

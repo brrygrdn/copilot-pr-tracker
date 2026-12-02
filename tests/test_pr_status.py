@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import subprocess
@@ -5,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -52,6 +54,29 @@ class ClassificationTests(unittest.TestCase):
 
 
 class StatusLookupTests(unittest.TestCase):
+    def test_retries_a_transient_github_failure_once(self):
+        pr = {**detail(), "state": "OPEN", "commits": {"nodes": [{"commit": {"statusCheckRollup": {
+            "contexts": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}]}}
+        response = {"data": {"p0": {"pullRequest": pr}}}
+        error = subprocess.CalledProcessError(1, "gh", stderr="temporary GitHub failure")
+        stderr = io.StringIO()
+        with mock.patch.object(pr_status.pr_tracker, "gh_api", side_effect=[error, response]) as api, \
+             redirect_stderr(stderr):
+            result = pr_status.fetch_statuses([{"repo": "acme/app", "number": 1}], time.monotonic() + 10)
+        self.assertEqual(result, {("acme/app", 1): "ready"})
+        self.assertEqual(api.call_count, 2)
+        self.assertIn("temporary GitHub failure", stderr.getvalue())
+
+    def test_reports_the_github_error_after_retry_fails(self):
+        error = subprocess.CalledProcessError(1, "gh", stderr="persistent GitHub failure")
+        stderr = io.StringIO()
+        with mock.patch.object(pr_status.pr_tracker, "gh_api", side_effect=[error, error]) as api, \
+             redirect_stderr(stderr):
+            with self.assertRaises(subprocess.CalledProcessError):
+                pr_status.gh_api(["graphql"], time.monotonic() + 10)
+        self.assertEqual(api.call_count, 2)
+        self.assertIn("persistent GitHub failure", stderr.getvalue())
+
     def test_paginates_before_classifying_required_checks(self):
         pr = {**detail(), "state": "OPEN", "commits": {"nodes": [{"commit": {"statusCheckRollup": {
             "contexts": {"nodes": [check("SUCCESS")],
@@ -150,7 +175,7 @@ class PollTests(unittest.TestCase):
     def test_poller_sequence_precedes_a_pane_replacement(self):
         newer_sequence = []
 
-        def pane_get(*args):
+        def pane_get(*args, **kwargs):
             newer_sequence.append(time.monotonic_ns())
             return {"result": {"pane": self.agent}}
 
@@ -161,10 +186,13 @@ class PollTests(unittest.TestCase):
 
     def test_failure_does_not_show_old_status_as_ready(self):
         pr_status.pr_tracker.save_prs(self.path, [dict(self.pr, status="ready")])
-        with mock.patch.object(pr_status, "fetch_statuses", side_effect=ValueError), mock.patch("sys.stderr"):
+        error = subprocess.CalledProcessError(1, "gh", stderr="GitHub says unavailable")
+        stderr = io.StringIO()
+        with mock.patch.object(pr_status, "fetch_statuses", side_effect=error), redirect_stderr(stderr):
             pr_status.poll_agent(self.server, self.agent)
         self.assertEqual(json.loads(self.path.read_text())[0]["status"], "unknown")
         self.assertEqual(self.report.call_args.args[0][0]["status"], "unknown")
+        self.assertIn("GitHub says unavailable", stderr.getvalue())
 
     def test_closed_pr_reconciles_then_colours_promoted_pr(self):
         promoted = dict(self.pr, number=2)
@@ -227,6 +255,7 @@ else:
             scripts = Path(pr_status.__file__).parent
             subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), "session-start"], env=env,
                            input=json.dumps({"sessionId": "session-1"}), text=True, check=True, capture_output=True)
+            self.assertEqual(json.loads(state.read_text())[0]["status"], "checks")
             subprocess.run([sys.executable, str(scripts / "pr_status.py")], env=env, check=True, capture_output=True)
             self.assertEqual(json.loads(state.read_text())[0]["status"], "checks")
             reports = [json.loads(line) for line in (root / "reports").read_text().splitlines()]

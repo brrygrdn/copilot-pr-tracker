@@ -67,7 +67,7 @@ def fetch_statuses(prs, deadline):
                 f"... on StatusContext {{ state isRequired(pullRequestNumber:{pr['number']}) }} "
                 f"}} }} }} }} }} }} }} }}"
             )
-        response = pr_tracker.gh_api(["graphql", "-f", "query=query { " + " ".join(fields) + " }"], deadline)
+        response = gh_api(["graphql", "-f", "query=query { " + " ".join(fields) + " }"], deadline)
         if response.get("errors") or not isinstance(response.get("data"), dict):
             raise ValueError("incomplete status response")
         next_pages = {}
@@ -104,9 +104,35 @@ def fetch_statuses(prs, deadline):
     ) for index, pr in enumerate(prs)}
 
 
-def herdr(*args):
+def error_detail(error):
+    detail = getattr(error, "stderr", None)
+    if isinstance(detail, bytes):
+        detail = detail.decode(errors="replace")
+    detail = " ".join(detail.split()) if isinstance(detail, str) else ""
+    return f"{type(error).__name__}: {detail or error}"[:600]
+
+
+def gh_api(args, deadline):
+    for attempt in range(2):
+        attempt_deadline = deadline
+        if attempt == 0:
+            attempt_deadline = time.monotonic() + max(0, (deadline - time.monotonic()) / 2)
+        try:
+            return pr_tracker.gh_api(args, attempt_deadline)
+        except (OSError, subprocess.SubprocessError) as error:
+            if attempt == 0 and time.monotonic() < deadline:
+                print(f"copilot-pr-tracker: GitHub status lookup failed; retrying once: {error_detail(error)}",
+                      file=sys.stderr)
+                continue
+            print(f"copilot-pr-tracker: GitHub status lookup failed after retry: {error_detail(error)}",
+                  file=sys.stderr)
+            raise
+
+
+def herdr(*args, deadline=None):
     command = [os.environ.get("HERDR_BIN_PATH") or "herdr", *args]
-    result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
+    timeout = min(10, pr_tracker.remaining(deadline)) if deadline is not None else 10
+    result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=timeout)
     return json.loads(result.stdout)
 
 
@@ -120,7 +146,7 @@ def copilot_session(agent):
     return None
 
 
-def poll_agent(server, agent):
+def poll_agent(server, agent, deadline=None):
     session = copilot_session(agent)
     pane, terminal = agent.get("pane_id"), agent.get("terminal_id")
     if not session or not isinstance(pane, str) or not isinstance(terminal, str):
@@ -134,23 +160,25 @@ def poll_agent(server, agent):
     if not snapshot:
         return True
 
-    deadline = time.monotonic() + 90
+    deadline = deadline or time.monotonic() + 90
+    # Keep time to validate the pane and report unknown if GitHub is still unavailable.
+    status_deadline = max(time.monotonic(), deadline - 2)
     candidate = snapshot
     succeeded = True
     try:
-        statuses = fetch_statuses(snapshot[:pr_tracker.SLOTS], deadline)
+        statuses = fetch_statuses(snapshot[:pr_tracker.SLOTS], status_deadline)
         if "closed" in statuses.values():
-            candidate = pr_tracker.reconcile(snapshot, deadline)
-            statuses = fetch_statuses(candidate[:pr_tracker.SLOTS], deadline)
+            candidate = pr_tracker.reconcile(snapshot, status_deadline)
+            statuses = fetch_statuses(candidate[:pr_tracker.SLOTS], status_deadline)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
-        print(f"copilot-pr-tracker: status refresh failed: {type(error).__name__}", file=sys.stderr)
+        print(f"copilot-pr-tracker: status refresh failed: {error_detail(error)}", file=sys.stderr)
         candidate, statuses = snapshot, {}
         succeeded = False
 
     with pr_tracker.locked_store(session) as path:
         if pr_tracker.active_session(path) != active or pr_tracker.load_prs(path) != snapshot:
             return False
-        current = herdr("--session", server["name"], "pane", "get", pane)["result"]["pane"]
+        current = herdr("--session", server["name"], "pane", "get", pane, deadline=deadline)["result"]["pane"]
         if copilot_session(current) != session or current.get("terminal_id") != terminal:
             return False
         candidate = [dict(pr) for pr in candidate]
@@ -163,19 +191,20 @@ def poll_agent(server, agent):
     return succeeded
 
 
-def poll_current(session):
+def poll_current(session, timeout=90):
     socket, pane = os.environ.get("HERDR_SOCKET_PATH"), os.environ.get("HERDR_PANE_ID")
     if not socket or not pane:
         return False
+    deadline = time.monotonic() + timeout
     try:
-        servers = herdr("session", "list", "--json")["sessions"]
+        servers = herdr("session", "list", "--json", deadline=deadline)["sessions"]
         server = next((s for s in servers if s.get("running") and s.get("socket_path") == socket), None)
         if not server:
             return False
-        agent = herdr("--session", server["name"], "pane", "get", pane)["result"]["pane"]
-        return copilot_session(agent) == session and poll_agent(server, agent)
+        agent = herdr("--session", server["name"], "pane", "get", pane, deadline=deadline)["result"]["pane"]
+        return copilot_session(agent) == session and poll_agent(server, agent, deadline)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-        print(f"copilot-pr-tracker: status refresh failed: {type(error).__name__}", file=sys.stderr)
+        print(f"copilot-pr-tracker: status refresh failed: {error_detail(error)}", file=sys.stderr)
         return False
 
 

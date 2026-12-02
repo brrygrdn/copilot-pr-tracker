@@ -340,10 +340,12 @@ def handle_event(event, payload):
     if event == "session-start":
         with locked_store(session) as path:
             mark_session(path)
-    update_session(session, refs, reset_status=event == "session-start")
+    update_session(session, refs, reset_status=event == "session-start", network_budget=8)
+    import pr_status
+    pr_status.poll_current(session, timeout=6)
 
 
-def update_session(session, refs=(), reset_status=False):
+def update_session(session, refs=(), reset_status=False, network_budget=NETWORK_BUDGET):
     with locked_store(session) as path:
         prs = load_prs(path)
         changed = False
@@ -366,7 +368,7 @@ def update_session(session, refs=(), reset_status=False):
     if not snapshot:
         return True
     try:
-        candidate = reconcile(snapshot, time.monotonic() + NETWORK_BUDGET)
+        candidate = reconcile(snapshot, time.monotonic() + network_budget)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         print("copilot-pr-tracker: could not refresh PR details; saved PRs will be retried", file=sys.stderr)
         return False
