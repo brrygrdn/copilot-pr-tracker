@@ -1,0 +1,312 @@
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import pr_tracker
+
+
+def shell_event(command, output):
+    return {
+        "toolName": "bash",
+        "toolArgs": {"command": command},
+        "toolResult": {"resultType": "success", "textResultForLlm": output},
+    }
+
+
+class DetectionTests(unittest.TestCase):
+    def test_detects_pr_create_after_other_commands(self):
+        event = shell_event(
+            'cd /repo && gh pr create --body "Depends on https://github.com/acme/app/pull/1"',
+            "Creating pull request\nhttps://github.com/acme/app/pull/2\n<shellId: 1>",
+        )
+        self.assertEqual(pr_tracker.created_prs(event), [("acme/app", 2)])
+
+    def test_ignores_comments_arguments_and_unrelated_tools(self):
+        url = "https://github.com/acme/app/pull/2"
+        for command in ("echo gh pr create", "printf x # gh pr create", 'echo "gh pr create"'):
+            with self.subTest(command=command):
+                self.assertEqual(pr_tracker.created_prs(shell_event(command, url)), [])
+        event = shell_event(f'gh pr create --body "{url}"', url)
+        self.assertEqual(pr_tracker.created_prs(event), [])
+        self.assertEqual(pr_tracker.created_prs({"toolName": "view"}), [])
+
+    def test_detects_github_mcp_result(self):
+        event = {
+            "toolName": "github-mcp-server-create_pull_request",
+            "toolArgs": {"body": "https://github.com/acme/app/pull/1"},
+            "toolResult": {
+                "resultType": "success",
+                "textResultForLlm": json.dumps({"id": "42", "url": "https://github.com/acme/app/pull/2"}),
+            },
+        }
+        self.assertEqual(pr_tracker.created_prs(event), [("acme/app", 2)])
+        event["toolResult"]["resultType"] = "failure"
+        self.assertEqual(pr_tracker.created_prs(event), [])
+
+    def test_shell_sequences_and_quoted_body(self):
+        self.assertTrue(pr_tracker.is_gh_pr_create('echo ok\nFOO=1 command gh pr create --body "x"'))
+        self.assertTrue(pr_tracker.is_gh_pr_create("url=$(gh pr create)"))
+        self.assertFalse(pr_tracker.is_gh_pr_create('echo "unterminated'))
+
+    def test_ignores_commands_inside_heredocs(self):
+        command = "cat <<'EOF'\ngh pr create\nEOF\n"
+        self.assertEqual(pr_tracker.created_prs(shell_event(command, "https://github.com/acme/app/pull/42")), [])
+        command = "gh pr create --body \"$(cat <<'EOF'\nbody\nEOF\n)\""
+        self.assertEqual(pr_tracker.created_prs(shell_event(command, "https://github.com/acme/app/pull/42")),
+                         [("acme/app", 42)])
+
+
+class StackTests(unittest.TestCase):
+    def test_orders_stacks_by_branch_without_merging_independent_repositories(self):
+        prs = [
+            {"repo": "acme/app", "number": 3, "base": "b", "head": "c"},
+            {"repo": "other/app", "number": 4, "base": "a", "head": "d"},
+            {"repo": "acme/app", "number": 1, "base": "main", "head": "a"},
+            {"repo": "acme/app", "number": 2, "base": "a", "head": "b"},
+        ]
+        self.assertEqual([p["number"] for p in pr_tracker.stack_order(prs)], [4, 1, 2, 3])
+
+    def test_missing_branches_and_cycles_do_not_drop_prs(self):
+        prs = [
+            {"repo": "acme/app", "number": 1, "base": "", "head": ""},
+            {"repo": "acme/app", "number": 2, "base": "a", "head": "b"},
+            {"repo": "acme/app", "number": 3, "base": "b", "head": "a"},
+        ]
+        self.assertEqual([p["number"] for p in pr_tracker.stack_order(prs)], [1, 2, 3])
+
+
+class PersistenceTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.env = mock.patch.dict(os.environ, {
+            "XDG_STATE_HOME": self.temporary.name,
+            "HERDR_ENV": "1",
+            "HERDR_PANE_ID": "w1:p1",
+            "HERDR_BIN_PATH": "fake-herdr",
+        })
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.run_patch = mock.patch.object(pr_tracker.subprocess, "run")
+        self.command = self.run_patch.start()
+        self.addCleanup(self.run_patch.stop)
+        self.refresh_patch = mock.patch.object(pr_tracker, "refresh_details", return_value={})
+        self.refresh = self.refresh_patch.start()
+        self.addCleanup(self.refresh_patch.stop)
+        self.stacks_patch = mock.patch.object(pr_tracker, "stack_members", return_value=[])
+        self.stacks = self.stacks_patch.start()
+        self.addCleanup(self.stacks_patch.stop)
+        self.directory = Path(self.temporary.name) / "herdr-copilot-prs"
+
+    def test_restores_existing_state_and_clears_unused_slots_without_expiry(self):
+        self.directory.mkdir(mode=0o755)
+        path = self.directory / "session-1.json"
+        path.write_text(json.dumps([{"repo": "acme/app", "number": 1, "title": "A", "base": "main", "head": "a"}]))
+        path.chmod(0o644)
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        command = self.command.call_args.args[0]
+        self.assertIn("pr1=acme/app#1 · A", command)
+        self.assertIn("pr2", command[command.index("--clear-token") + 1:])
+        self.assertNotIn("--ttl-ms", command)
+        self.assertEqual(stat.S_IMODE(self.directory.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_new_session_clears_old_pane_tokens(self):
+        pr_tracker.handle_event("session-start", {"sessionId": "new-session"})
+        command = self.command.call_args.args[0]
+        self.assertEqual(command.count("--clear-token"), 8)
+        self.assertIn("pr1", command)
+
+    def test_records_and_deduplicates_without_herdr_expiry(self):
+        event = shell_event("gh pr create", "https://github.com/acme/app/pull/42")
+        event["sessionId"] = "session-1"
+        pr_tracker.handle_event("post-tool", event)
+        pr_tracker.handle_event("post-tool", event)
+        path = self.directory / "session-1.json"
+        data = json.loads(path.read_text())
+        self.assertEqual([(pr["repo"], pr["number"]) for pr in data], [("acme/app", 42)])
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertIn("pr1=acme/app#42", self.command.call_args.args[0])
+
+    def test_no_side_effects_outside_herdr(self):
+        with mock.patch.dict(os.environ, {"HERDR_ENV": "0"}):
+            pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        self.assertFalse(self.directory.exists())
+        self.command.assert_not_called()
+
+    def test_invalid_or_corrupted_state_is_not_overwritten(self):
+        self.directory.mkdir()
+        path = self.directory / "session-1.json"
+        path.write_text("not JSON")
+        event = shell_event("gh pr create", "https://github.com/acme/app/pull/42")
+        event["sessionId"] = "session-1"
+        with self.assertRaises(ValueError):
+            pr_tracker.handle_event("post-tool", event)
+        self.assertEqual(path.read_text(), "not JSON")
+        with self.assertRaises(ValueError):
+            pr_tracker.handle_event("session-start", {"sessionId": "../other"})
+
+    def test_refresh_updates_titles_and_reorders_existing_stack(self):
+        self.directory.mkdir()
+        path = self.directory / "session-1.json"
+        path.write_text(json.dumps([
+            {"repo": "acme/app", "number": 2, "title": "Old", "base": "main", "head": "b"},
+            {"repo": "acme/app", "number": 1, "title": "Root", "base": "main", "head": "a"},
+        ]))
+        self.refresh.return_value = {
+            ("acme/app", 2): {"title": "Updated", "base": "a", "head": "b", "state": "OPEN"},
+            ("acme/app", 1): {"title": "Root", "base": "main", "head": "a", "state": "OPEN"},
+        }
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        self.assertEqual([pr["number"] for pr in json.loads(path.read_text())], [1, 2])
+        self.assertIn("pr2=acme/app#2 · Updated", self.command.call_args.args[0])
+
+    def test_refresh_failure_keeps_new_pr(self):
+        self.refresh.side_effect = subprocess.CalledProcessError(1, "gh")
+        event = shell_event("gh pr create", "https://github.com/acme/app/pull/42")
+        event["sessionId"] = "session-1"
+        with mock.patch("sys.stderr") as stderr:
+            pr_tracker.handle_event("post-tool", event)
+        self.assertEqual(json.loads((self.directory / "session-1.json").read_text())[0]["number"], 42)
+        self.assertIn("could not refresh", "".join(call.args[0] for call in stderr.write.call_args_list))
+
+    def write_state(self, *numbers):
+        self.directory.mkdir(exist_ok=True)
+        path = self.directory / "session-1.json"
+        path.write_text(json.dumps([
+            {"repo": "acme/app", "number": n, "title": "", "base": "", "head": ""} for n in numbers
+        ]))
+        return path
+
+    def details(self, states):
+        return {("acme/app", n): {"title": f"T{n}", "base": "main", "head": f"h{n}", "state": state}
+                for n, state in states.items()}
+
+    def test_merged_seed_discovers_open_stack_members_in_native_order(self):
+        path = self.write_state(9, 10)
+        self.stacks.side_effect = lambda repo, number, deadline: [10, 13, 11, 12] if number == 10 else []
+        self.refresh.return_value = self.details({9: "OPEN", 10: "MERGED", 11: "OPEN", 12: "OPEN", 13: "OPEN"})
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        self.assertEqual([pr["number"] for pr in json.loads(path.read_text())], [9, 13, 11, 12])
+        self.assertNotIn("state", json.loads(path.read_text())[0])
+        self.assertEqual(self.stacks.call_count, 2)
+        self.assertIn("pr2=acme/app#13 · T13", self.command.call_args.args[0])
+
+    def test_removes_terminal_prs_and_clears_all_slots(self):
+        path = self.write_state(1, 2)
+        self.refresh.return_value = self.details({1: "MERGED", 2: "CLOSED"})
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        self.assertEqual(json.loads(path.read_text()), [])
+        self.assertEqual(self.command.call_args.args[0].count("--clear-token"), 8)
+
+    def test_overflow_entries_move_into_view(self):
+        self.write_state(*range(1, 11))
+        self.refresh.return_value = self.details({n: "MERGED" if n < 3 else "OPEN" for n in range(1, 11)})
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        command = self.command.call_args.args[0]
+        self.assertIn("pr8=acme/app#10 · T10", command)
+
+    def test_incomplete_lookups_keep_saved_list(self):
+        failures = [
+            {"refresh": self.details({1: "MERGED"})},
+            {"refresh": self.details({1: "MERGED", 2: "OPEN"}), "stacks": subprocess.CalledProcessError(1, "gh")},
+            {"refresh": self.details({1: "MERGED", 2: "UNKNOWN"})},
+        ]
+        for case in failures:
+            with self.subTest(case=case):
+                path = self.write_state(1, 2)
+                before = path.read_text()
+                self.refresh.return_value = case["refresh"]
+                self.stacks.side_effect = case.get("stacks")
+                with mock.patch("sys.stderr"):
+                    pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+                self.assertEqual(path.read_text(), before)
+
+    def test_concurrent_change_discards_stale_reconciliation(self):
+        path = self.write_state(1, 2)
+
+        def capture_during_refresh(prs, deadline):
+            path.write_text(json.dumps(json.loads(path.read_text()) + [
+                {"repo": "acme/app", "number": 3, "title": "", "base": "", "head": ""}]))
+            return self.details({1: "MERGED", 2: "OPEN"})
+
+        self.refresh.side_effect = capture_during_refresh
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        self.assertEqual([pr["number"] for pr in json.loads(path.read_text())], [1, 2, 3])
+
+
+class RefreshTests(unittest.TestCase):
+    @mock.patch.object(pr_tracker.subprocess, "run")
+    def test_fetches_details_for_multiple_repositories(self, run):
+        run.return_value.stdout = json.dumps({"data": {
+            "p0": {"pullRequest": {"title": "First", "baseRefName": "main", "headRefName": "a", "state": "OPEN"}},
+            "p1": {"pullRequest": {"title": "Second", "baseRefName": "a", "headRefName": "b", "state": "MERGED"}},
+        }})
+        prs = [{"repo": "acme/app", "number": 1}, {"repo": "another/repo", "number": 2}]
+        details = pr_tracker.refresh_details(prs, time.monotonic() + 10)
+        self.assertEqual(details[("acme/app", 1)], {"title": "First", "base": "main", "head": "a", "state": "OPEN"})
+        self.assertEqual(details[("another/repo", 2)]["base"], "a")
+        args = run.call_args.args[0]
+        self.assertIn("--hostname", args)
+        self.assertIn("github.com", args)
+
+    @mock.patch.object(pr_tracker.subprocess, "run")
+    def test_reads_native_stack_membership(self, run):
+        stack = {"pull_requests": [{"number": 1, "state": "closed"}, {"number": 2, "state": "open"}]}
+        deadline = time.monotonic() + 10
+        run.return_value.stdout = json.dumps([stack])
+        self.assertEqual(pr_tracker.stack_members("acme/app", 2, deadline), [1, 2])
+        self.assertIn("repos/acme/app/stacks?pull_request=2", run.call_args.args[0])
+        run.return_value.stdout = "[]"
+        self.assertEqual(pr_tracker.stack_members("acme/app", 2, deadline), [])
+        for bad in ([stack, stack], [{"pull_requests": [{"number": 3}]}], {"message": "Not Found"}):
+            with self.subTest(bad=bad):
+                run.return_value.stdout = json.dumps(bad)
+                with self.assertRaises(ValueError):
+                    pr_tracker.stack_members("acme/app", 2, deadline)
+
+    def test_expired_deadline_stops_lookups(self):
+        with self.assertRaises(TimeoutError):
+            pr_tracker.stack_members("acme/app", 2, time.monotonic() - 1)
+
+
+class ConcurrentHooksTests(unittest.TestCase):
+    def test_concurrent_events_preserve_all_prs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("herdr", "gh"):
+                tool = root / name
+                tool.write_text("#!/bin/sh\nexit 0\n" if name == "herdr" else "#!/bin/sh\nexit 1\n")
+                tool.chmod(0o700)
+            env = dict(os.environ, XDG_STATE_HOME=str(root), HERDR_ENV="1", HERDR_PANE_ID="test:pane",
+                       HERDR_BIN_PATH=str(root / "herdr"), PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
+            script = Path(pr_tracker.__file__)
+            processes = []
+            for number in range(1, 13):
+                event = shell_event("gh pr create", f"https://github.com/acme/app/pull/{number}")
+                event["sessionId"] = "concurrent"
+                process = subprocess.Popen([sys.executable, str(script), "post-tool"], env=env,
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           text=True)
+                process.stdin.write(json.dumps(event))
+                process.stdin.close()
+                processes.append(process)
+            for process in processes:
+                self.assertEqual(process.wait(timeout=20), 0)
+                process.stdout.close()
+                process.stderr.close()
+            data = json.loads((root / "herdr-copilot-prs" / "concurrent.json").read_text())
+            self.assertEqual({pr["number"] for pr in data}, set(range(1, 13)))
+
+
+if __name__ == "__main__":
+    unittest.main()

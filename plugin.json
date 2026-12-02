@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "copilot-pr-tracker",
+  "version": "0.1.0",
+  "description": "Track Copilot-created pull requests in Herdr."
+}

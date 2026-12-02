@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "python3 \"$COPILOT_PLUGIN_ROOT/scripts/pr_tracker.py\" session-start",
+        "timeoutSec": 30
+      }
+    ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "bash": "python3 \"$COPILOT_PLUGIN_ROOT/scripts/pr_tracker.py\" post-tool",
+        "matcher": "bash|.*create_pull_request",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}
