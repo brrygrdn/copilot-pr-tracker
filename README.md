@@ -6,7 +6,7 @@ Show pull requests created by a Copilot CLI session in the Herdr TUI Agents side
 
 - macOS or Linux, Herdr TUI, Copilot CLI, Python 3, and the GitHub CLI (`gh`). This is for the Herdr TUI, not the separate Herdr desktop app.
 - `gh` authenticated to github.com with access to the repositories being tracked. Run `gh auth status` to check.
-- `jq` and `open` (macOS) or `xdg-open` (Linux) for the optional keybinding.
+- `open` (macOS) or `xdg-open` (Linux) for the optional keybinding.
 
 Tested with Herdr TUI 0.9.5 and Copilot CLI 1.0.118. Install the plugin and dependencies on the machine running the Copilot session.
 
@@ -55,27 +55,17 @@ copilot = [
 ]
 ```
 
-Optionally add this macOS keybinding to open the first listed PR for the active pane. Choose another key if `prefix+shift+o` is already in use.
+Optionally add this popup keybinding and replace the script path with the installed plugin's absolute path. It lists all PRs tracked by the active pane's Copilot session, including overflow beyond the eight sidebar rows; enter a number to open it or press Enter to cancel. Choose another key if `prefix+shift+o` is already in use.
 
 ```toml
 [[keys.command]]
 key = "prefix+shift+o"
-type = "shell"
-command = '''url=$("$HERDR_BIN_PATH" pane get "$HERDR_ACTIVE_PANE_ID" | jq -er '.result.pane.tokens.pr1 // "" | capture("^(?:\\[[a-z]+\\] )?(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?<number>[1-9][0-9]*)(?:\\s|$)") | "https://github.com/\(.repo)/pull/\(.number)"') && open "$url"'''
-description = "Open base PR in stack"
-```
-
-On Linux, replace `open` with `xdg-open`. Run `herdr server reload-config` or restart Herdr to apply the configuration. The tracker reserves pane metadata tokens `pr1` through `pr8`.
-
-To choose a PR instead, add this popup keybinding and replace the script path with the installed plugin's absolute path. It lists all PRs tracked by the active pane's Copilot session, including overflow beyond the eight sidebar rows; enter a number to open it or press Enter to cancel.
-
-```toml
-[[keys.command]]
-key = "prefix+alt+o"
 type = "popup"
 command = 'python3 "/absolute/path/to/installed-plugin/scripts/pr_tracker.py" pick'
 description = "Choose a tracked PR"
 ```
+
+Run `herdr server reload-config` or restart Herdr to apply the configuration. The tracker reserves pane metadata tokens `pr1` through `pr8`.
 
 ## Periodic status updates
 
@@ -148,7 +138,7 @@ State is stored in `${XDG_STATE_HOME:-$HOME/.local/state}/herdr-copilot-prs` and
 
 Tracking is best-effort, not a complete PR audit. PRs created in a browser, via `gh api`, on GitHub Enterprise, in background commands whose output appears later, or through unrecognized shell wrappers are not captured. PRs created before the plugin was enabled are not discovered unless already saved by the prototype. Use the add command for missed github.com PRs.
 
-Stack membership and titles are refreshed on the usual triggers; the poll also reconciles when a visible PR closes or merges. Stacks that are not registered as GitHub native stacks are not expanded. A saved PR that has been deleted or become inaccessible blocks reconciliation for that session until it is removed from the state file. Herdr truncates metadata values to 80 characters, so exceptionally long repository names may prevent the keybinding from reconstructing the URL.
+Stack membership and titles are refreshed on the usual triggers; the poll also reconciles when a visible PR closes or merges. Stacks that are not registered as GitHub native stacks are not expanded. A saved PR that has been deleted or become inaccessible blocks reconciliation for that session until it is removed from the state file.
 
 ## Development
 
