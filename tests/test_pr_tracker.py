@@ -202,8 +202,10 @@ class PersistenceTests(unittest.TestCase):
             {"repo": "acme/app", "number": 1, "title": "Root", "base": "main", "head": "a"},
         ]))
         self.refresh.return_value = {
-            ("acme/app", 2): {"title": "Updated", "base": "a", "head": "b", "state": "OPEN"},
-            ("acme/app", 1): {"title": "Root", "base": "main", "head": "a", "state": "OPEN"},
+            ("acme/app", 2): {"title": "Updated", "base": "a", "head": "b", "state": "OPEN",
+                              "created_at": "2026-01-02T00:00:00Z"},
+            ("acme/app", 1): {"title": "Root", "base": "main", "head": "a", "state": "OPEN",
+                              "created_at": "2026-01-01T00:00:00Z"},
         }
         pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
         self.assertEqual([pr["number"] for pr in json.loads(path.read_text())], [1, 2])
@@ -227,8 +229,45 @@ class PersistenceTests(unittest.TestCase):
         return path
 
     def details(self, states):
-        return {("acme/app", n): {"title": f"T{n}", "base": "main", "head": f"h{n}", "state": state}
+        return {("acme/app", n): {"title": f"T{n}", "base": "main", "head": f"h{n}", "state": state,
+                                  "created_at": f"2026-01-01T00:00:{n:02}Z"}
                 for n, state in states.items()}
+
+    def test_orders_stacks_and_standalone_prs_by_oldest_open_creation_time(self):
+        prs = [{"repo": "acme/app", "number": n} for n in (4, 3, 2, 1)]
+        self.stacks.side_effect = lambda repo, number, deadline: [1, 2] if number in (1, 2) else []
+        self.refresh.return_value = {
+            ("acme/app", n): {"title": f"T{n}", "base": "main", "head": f"h{n}", "state": "OPEN",
+                              "created_at": age}
+            for n, age in [(1, "2026-03-01T00:00:00Z"), (2, "2026-01-01T00:00:00Z"),
+                           (3, "2026-02-01T00:00:00Z"), (4, "2026-02-01T00:00:00Z")]
+        }
+        result = pr_tracker.reconcile(prs, time.monotonic() + 10)
+        self.assertEqual([pr["number"] for pr in result], [1, 2, 3, 4])
+
+    def test_orders_unregistered_branch_chain_as_one_group(self):
+        prs = [{"repo": "acme/app", "number": n} for n in (3, 1, 2)]
+        self.refresh.return_value = self.details({1: "OPEN", 2: "OPEN", 3: "OPEN"})
+        self.refresh.return_value[("acme/app", 1)].update(base="main", head="root",
+                                                         created_at="2026-03-01T00:00:00Z")
+        self.refresh.return_value[("acme/app", 2)].update(base="root", head="tip",
+                                                         created_at="2026-01-01T00:00:00Z")
+        self.refresh.return_value[("acme/app", 3)]["created_at"] = "2026-02-01T00:00:00Z"
+        result = pr_tracker.reconcile(prs, time.monotonic() + 10)
+        self.assertEqual([pr["number"] for pr in result], [1, 2, 3])
+
+    def test_equal_ages_are_ordered_by_repository_then_number(self):
+        prs = [{"repo": repo, "number": number} for repo, number in
+               [("Zeta/app", 1), ("acme/app", 2), ("Acme/app", 1)]]
+        self.refresh.return_value = {
+            (pr["repo"].lower(), pr["number"]): {
+                "title": "", "base": "main", "head": f'h{pr["number"]}', "state": "OPEN",
+                "created_at": "2026-01-01T00:00:00Z",
+            } for pr in prs
+        }
+        result = pr_tracker.reconcile(prs, time.monotonic() + 10)
+        self.assertEqual([(pr["repo"].lower(), pr["number"]) for pr in result],
+                         [("acme/app", 1), ("acme/app", 2), ("zeta/app", 1)])
 
     def manual_command(self, *args, session="session-1"):
         output = io.StringIO()
@@ -369,6 +408,8 @@ class PersistenceTests(unittest.TestCase):
             {"refresh": self.details({1: "MERGED"})},
             {"refresh": self.details({1: "MERGED", 2: "OPEN"}), "stacks": subprocess.CalledProcessError(1, "gh")},
             {"refresh": self.details({1: "MERGED", 2: "UNKNOWN"})},
+            {"refresh": {("acme/app", 1): dict(self.details({1: "OPEN"})[("acme/app", 1)], created_at="invalid"),
+                         **self.details({2: "OPEN"})}},
         ]
         for case in failures:
             with self.subTest(case=case):
@@ -397,12 +438,15 @@ class RefreshTests(unittest.TestCase):
     @mock.patch.object(pr_tracker.subprocess, "run")
     def test_fetches_details_for_multiple_repositories(self, run):
         run.return_value.stdout = json.dumps({"data": {
-            "p0": {"pullRequest": {"title": "First", "baseRefName": "main", "headRefName": "a", "state": "OPEN"}},
-            "p1": {"pullRequest": {"title": "Second", "baseRefName": "a", "headRefName": "b", "state": "MERGED"}},
+            "p0": {"pullRequest": {"title": "First", "baseRefName": "main", "headRefName": "a", "state": "OPEN",
+                                   "createdAt": "2026-01-01T00:00:00Z"}},
+            "p1": {"pullRequest": {"title": "Second", "baseRefName": "a", "headRefName": "b", "state": "MERGED",
+                                   "createdAt": "2026-01-02T00:00:00Z"}},
         }})
         prs = [{"repo": "acme/app", "number": 1}, {"repo": "another/repo", "number": 2}]
         details = pr_tracker.refresh_details(prs, time.monotonic() + 10)
-        self.assertEqual(details[("acme/app", 1)], {"title": "First", "base": "main", "head": "a", "state": "OPEN"})
+        self.assertEqual(details[("acme/app", 1)], {"title": "First", "base": "main", "head": "a", "state": "OPEN",
+                                                    "created_at": "2026-01-01T00:00:00Z"})
         self.assertEqual(details[("another/repo", 2)]["base"], "a")
         args = run.call_args.args[0]
         self.assertIn("--hostname", args)

@@ -239,6 +239,7 @@ if any('stacks?' in arg for arg in sys.argv):
     print('[]')
 else:
     pr = {'state': 'OPEN', 'title': 'PR', 'baseRefName': 'main', 'headRefName': 'branch',
+          'createdAt': '2026-01-01T00:00:00Z',
           'isDraft': False, 'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',
           'reviewDecision': None, 'headRefOid': 'abc', 'commits': {'nodes': [{'commit': {
               'statusCheckRollup': {'contexts': {'nodes': [{'__typename': 'StatusContext',

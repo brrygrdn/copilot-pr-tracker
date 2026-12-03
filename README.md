@@ -128,6 +128,7 @@ On session start or resume, after a new PR is recorded, and when a manual refres
 - Each saved PR is looked up in GitHub's [native stacks](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests-apis-and-webhooks). Open stack members the session missed are added, in native base-to-tip order, even when the saved PR has since merged.
 - Merged and closed PRs are removed, including standalone ones. When rows are removed, saved PRs beyond the first eight move up into view.
 - Titles and base/head branches are refreshed. PRs outside a native stack are ordered by branch.
+- Stacks and individual PRs are ordered by the oldest open PR's creation time, with repository and PR number breaking ties. A stack remains base-to-tip.
 
 Reconciliation is all-or-nothing. If any lookup fails, times out or returns unexpected data, the saved list is left unchanged and the next refresh tries again. A newly created PR is always saved before any network call. If another hook changes the list during a refresh, the stale result is discarded.
 

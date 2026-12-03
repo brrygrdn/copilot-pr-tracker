@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 
@@ -256,7 +257,7 @@ def refresh_details(prs, deadline):
         owner, repo = pr["repo"].split("/", 1)
         fields.append(
             f"p{index}: repository(owner:{json.dumps(owner)},name:{json.dumps(repo)}) "
-            f"{{ pullRequest(number:{pr['number']}) {{ title baseRefName headRefName state }} }}"
+            f"{{ pullRequest(number:{pr['number']}) {{ title baseRefName headRefName state createdAt }} }}"
         )
     data = gh_api(["graphql", "-f", "query=query { " + " ".join(fields) + " }"], deadline)["data"]
     details = {}
@@ -264,7 +265,7 @@ def refresh_details(prs, deadline):
         repo = data.get(f"p{index}") or {}
         item = repo.get("pullRequest") or {}
         update = {"title": item.get("title"), "base": item.get("baseRefName"),
-                  "head": item.get("headRefName"), "state": item.get("state")}
+                  "head": item.get("headRefName"), "state": item.get("state"), "created_at": item.get("createdAt")}
         if all(isinstance(value, str) for value in update.values()):
             details[(pr["repo"].lower(), pr["number"])] = update
     return details
@@ -299,7 +300,10 @@ def reconcile(prs, deadline):
         if not update or update["state"] not in {"OPEN", "MERGED", "CLOSED"}:
             raise ValueError("incomplete PR details")
         if update["state"] == "OPEN":
-            pr.update({k: v for k, v in update.items() if k != "state"})
+            created = datetime.fromisoformat(update["created_at"].replace("Z", "+00:00"))
+            if created.utcoffset() is None:
+                raise ValueError("invalid PR creation time")
+            pr.update({k: v for k, v in update.items() if k not in {"state", "created_at"}})
             old = previous.get((pr["repo"].lower(), pr["number"]))
             if old and "status" in old and old.get("base") == pr["base"] and old.get("head") == pr["head"]:
                 pr["status"] = old["status"]
@@ -317,7 +321,39 @@ def reconcile(prs, deadline):
                 if (candidate["repo"].lower(), candidate["number"]) == member and member not in placed:
                     placed.add(member)
                     ordered.append(candidate)
-    return ordered
+    by_key = {(pr["repo"].lower(), pr["number"]): pr for pr in ordered}
+    components, seen = [], set()
+    for pr in ordered:
+        key = (pr["repo"].lower(), pr["number"])
+        if key in seen:
+            continue
+        pending, members = [key], set()
+        while pending:
+            current = pending.pop()
+            if current in members:
+                continue
+            members.add(current)
+            item = by_key[current]
+            for other, candidate in by_key.items():
+                if other in members or other[0] != current[0]:
+                    continue
+                same_stack = other in (groups.get(current) or [])
+                same_branch_chain = (
+                    not groups.get(current) and not groups.get(other)
+                    and ((item.get("head") and item["head"] == candidate.get("base"))
+                         or (candidate.get("head") and candidate["head"] == item.get("base")))
+                )
+                if same_stack or same_branch_chain:
+                    pending.append(other)
+        seen.update(members)
+        components.append([item for item in ordered if (item["repo"].lower(), item["number"]) in members])
+
+    def age(group):
+        return min((datetime.fromisoformat(details[(pr["repo"].lower(), pr["number"])]["created_at"]
+                                           .replace("Z", "+00:00")), pr["repo"].lower(), pr["number"])
+                   for pr in group)
+
+    return [pr for group in sorted(components, key=age) for pr in group]
 
 
 def handle_event(event, payload):
