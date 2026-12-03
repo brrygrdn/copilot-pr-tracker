@@ -420,10 +420,56 @@ def update_session(session, refs=(), reset_status=False, network_budget=NETWORK_
     return True
 
 
+def pick():
+    import pr_status
+
+    pane, socket = os.environ.get("HERDR_ACTIVE_PANE_ID"), os.environ.get("HERDR_SOCKET_PATH")
+    if not pane or not socket:
+        raise ValueError("run the picker from a Herdr pane")
+
+    def pane_session():
+        return pr_status.copilot_session(pr_status.herdr("pane", "get", pane)["result"]["pane"])
+
+    session = pane_session()
+    if not session:
+        raise ValueError("the active pane is not a Copilot session")
+    with locked_store(session) as path:
+        active = active_session(path)
+        if not isinstance(active, dict) or active.get("pane") != pane or active.get("socket") != socket:
+            raise ValueError("the active pane is not tracked")
+        prs = load_prs(path)
+
+    if not prs:
+        print("No tracked PRs.")
+    for index, pr in enumerate(prs, 1):
+        title = "".join(char if char.isprintable() else " " for char in pr.get("title", ""))
+        print(f"{index}. {pr['repo']}#{pr['number']} {title}")
+    try:
+        while True:
+            choice = input("PR number (Enter to cancel): ").strip()
+            if not choice:
+                return 0
+            if choice.isascii() and choice.isdigit() and 1 <= int(choice) <= len(prs):
+                pr = prs[int(choice) - 1]
+                break
+            print("Choose a listed number or press Enter to cancel.")
+    except (EOFError, KeyboardInterrupt):
+        return 0
+
+    with locked_store(session) as path:
+        if (pane_session() != session or active_session(path) != active
+                or not any(p["repo"].lower() == pr["repo"].lower() and p["number"] == pr["number"]
+                           for p in load_prs(path))):
+            raise ValueError("the pane or PR list changed; open the picker again")
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    subprocess.run([opener, f"https://github.com/{pr['repo']}/pull/{pr['number']}"], check=True, timeout=10)
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Track this Copilot session's PRs in Herdr.")
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("session-start", "session-end", "post-tool", "refresh", "list"):
+    for command in ("session-start", "session-end", "post-tool", "refresh", "list", "pick"):
         commands.add_parser(command)
     commands.add_parser("add").add_argument("url", help="https://github.com/owner/repo/pull/123")
     args = parser.parse_args(argv)
@@ -432,6 +478,8 @@ def main(argv=None):
         if hook:
             handle_event(args.command, json.load(sys.stdin))
             return 0
+        if args.command == "pick":
+            return pick()
 
         session = os.environ.get("COPILOT_AGENT_SESSION_ID")
         if not session:

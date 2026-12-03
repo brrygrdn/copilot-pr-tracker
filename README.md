@@ -67,6 +67,16 @@ description = "Open base PR in stack"
 
 On Linux, replace `open` with `xdg-open`. Run `herdr server reload-config` or restart Herdr to apply the configuration. The tracker reserves pane metadata tokens `pr1` through `pr8`.
 
+To choose a PR instead, add this popup keybinding and replace the script path with the installed plugin's absolute path. It lists all PRs tracked by the active pane's Copilot session, including overflow beyond the eight sidebar rows; enter a number to open it or press Enter to cancel.
+
+```toml
+[[keys.command]]
+key = "prefix+alt+o"
+type = "popup"
+command = 'python3 "/absolute/path/to/installed-plugin/scripts/pr_tracker.py" pick'
+description = "Choose a tracked PR"
+```
+
 ## Periodic status updates
 
 Run one shared updater every 15 minutes. On macOS, use a user LaunchAgent so `gh` can access credentials in the logged-in user's Keychain. Replace the example paths with absolute paths on your machine, create the log directory, and save this as `~/Library/LaunchAgents/com.example.copilot-pr-tracker.plist`:

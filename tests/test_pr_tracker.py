@@ -472,6 +472,67 @@ class RefreshTests(unittest.TestCase):
             pr_tracker.stack_members("acme/app", 2, time.monotonic() - 1)
 
 
+class PickerTests(unittest.TestCase):
+    def test_selects_an_overflow_pr_from_the_active_pane(self):
+        agent = {"agent": "copilot", "agent_session": {"agent": "copilot", "source": "herdr:copilot",
+                 "kind": "id", "value": "session-1"}}
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.dict(os.environ, {"XDG_STATE_HOME": temporary, "HERDR_ACTIVE_PANE_ID": "w1:p1",
+                                         "HERDR_SOCKET_PATH": "/tmp/herdr.sock"}), \
+             mock.patch.object(pr_status, "herdr", return_value={"result": {"pane": agent}}), \
+             mock.patch("builtins.input", return_value="9"), \
+             mock.patch.object(pr_tracker.subprocess, "run") as run, redirect_stdout(io.StringIO()):
+            with pr_tracker.locked_store("session-1") as path:
+                path.with_suffix(".active").write_text(json.dumps({"pane": "w1:p1", "socket": "/tmp/herdr.sock"}))
+                pr_tracker.save_prs(path, [{"repo": "acme/app", "number": n, "title": f"PR {n}"}
+                                           for n in range(1, 10)])
+            self.assertEqual(pr_tracker.pick(), 0)
+            self.assertEqual(run.call_args.args[0][-1], "https://github.com/acme/app/pull/9")
+
+    def test_pane_replacement_cannot_open_an_old_session_pr(self):
+        agent = {"agent": "copilot", "agent_session": {"agent": "copilot", "source": "herdr:copilot",
+                 "kind": "id", "value": "session-1"}}
+        replaced = dict(agent, agent_session=dict(agent["agent_session"], value="session-2"))
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.dict(os.environ, {"XDG_STATE_HOME": temporary, "HERDR_ACTIVE_PANE_ID": "w1:p1",
+                                         "HERDR_SOCKET_PATH": "/tmp/herdr.sock"}), \
+             mock.patch.object(pr_status, "herdr", side_effect=[{"result": {"pane": agent}},
+                                                                {"result": {"pane": replaced}}]), \
+             mock.patch("builtins.input", return_value="1"), \
+             mock.patch.object(pr_tracker.subprocess, "run") as run, redirect_stdout(io.StringIO()):
+            with pr_tracker.locked_store("session-1") as path:
+                path.with_suffix(".active").write_text(json.dumps({"pane": "w1:p1", "socket": "/tmp/herdr.sock"}))
+                pr_tracker.save_prs(path, [{"repo": "acme/app", "number": 1}])
+            with self.assertRaises(ValueError):
+                pr_tracker.pick()
+            run.assert_not_called()
+
+    def test_picker_command_shows_and_opens_selected_pr(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            agent = {"agent": "copilot", "agent_session": {"agent": "copilot", "source": "herdr:copilot",
+                     "kind": "id", "value": "session-1"}}
+            herdr = root / "herdr"
+            herdr.write_text("#!/bin/sh\nprintf '%s\\n' \"$FAKE_PANE\"\n")
+            opener = root / ("open" if sys.platform == "darwin" else "xdg-open")
+            opener.write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "$FAKE_OPEN_LOG"\n')
+            herdr.chmod(0o700)
+            opener.chmod(0o700)
+            state = root / "herdr-copilot-prs"
+            state.mkdir()
+            (state / "session-1.active").write_text(json.dumps({"pane": "w1:p1", "socket": "/tmp/herdr.sock"}))
+            (state / "session-1.json").write_text(json.dumps(
+                [{"repo": "acme/app", "number": n, "title": f"PR {n}"} for n in range(1, 10)]))
+            env = dict(os.environ, XDG_STATE_HOME=temporary, HERDR_ACTIVE_PANE_ID="w1:p1",
+                       HERDR_SOCKET_PATH="/tmp/herdr.sock", HERDR_BIN_PATH=str(herdr),
+                       FAKE_PANE=json.dumps({"result": {"pane": agent}}), FAKE_OPEN_LOG=str(root / "opened"),
+                       PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
+            result = subprocess.run([sys.executable, pr_tracker.__file__, "pick"], env=env, input="9\n",
+                                    text=True, capture_output=True, check=True)
+            self.assertIn("9. acme/app#9 PR 9", result.stdout)
+            self.assertEqual((root / "opened").read_text().strip(), "https://github.com/acme/app/pull/9")
+
+
 class ConcurrentHooksTests(unittest.TestCase):
     def test_concurrent_events_preserve_all_prs(self):
         with tempfile.TemporaryDirectory() as temporary:
