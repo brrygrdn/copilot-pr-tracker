@@ -55,12 +55,14 @@ copilot = [
 ]
 ```
 
-Optionally add this popup keybinding and replace the script path with the installed plugin's absolute path. It lists all PRs tracked by the active pane's Copilot session, including overflow beyond the eight sidebar rows; enter a number to open it or press Enter to cancel. Choose another key if `prefix+shift+o` is already in use.
+Optionally add this popup keybinding and replace the script path with the installed plugin's absolute path. It lists all PRs tracked by the active pane's Copilot session, including overflow beyond the eight sidebar rows; enter a number to open it, use `n` and `p` to change pages, or press Enter to cancel. Choose another key if `prefix+shift+o` is already in use.
 
 ```toml
 [[keys.command]]
 key = "prefix+shift+o"
 type = "popup"
+width = "90%"
+height = "85%"
 command = 'python3 "/absolute/path/to/installed-plugin/scripts/pr_tracker.py" pick'
 description = "Choose a tracked PR"
 ```

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 from contextlib import redirect_stdout
@@ -473,9 +474,29 @@ class RefreshTests(unittest.TestCase):
 
 
 class PickerTests(unittest.TestCase):
+    def test_box_separates_fields_and_colors_by_status(self):
+        pr = {"repo": "acme/app", "number": 7, "title": "Fix issue", "status": "checks"}
+        lines = pr_tracker.picker_box(1, pr, 60, True)
+        self.assertIn("Title: Fix issue", lines[1])
+        self.assertIn("Repo: acme/app#7", lines[2])
+        self.assertIn("Status: checks", lines[3])
+        self.assertTrue(all(line.startswith("\033[38;2;181;137;0m") for line in lines))
+        plain = pr_tracker.picker_box(1, pr, 60, False)
+        self.assertNotIn("\033", "".join(plain))
+        self.assertEqual(len({len(line) for line in plain}), 1)
+
+    def test_box_wraps_long_fields_and_aligns_wide_characters(self):
+        pr = {"repo": f"acme/{'long' * 20}", "number": 7, "title": "Fix 界", "status": "ready"}
+        lines = pr_tracker.picker_box(1, pr, 40, False)
+        widths = [sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+                      for c in line) for line in lines]
+        self.assertEqual(len(set(widths)), 1)
+        self.assertGreater(len(lines), 5)
+
     def test_selects_an_overflow_pr_from_the_active_pane(self):
-        agent = {"agent": "copilot", "agent_session": {"agent": "copilot", "source": "herdr:copilot",
-                 "kind": "id", "value": "session-1"}}
+        agent = {"agent": "copilot", "terminal_title_stripped": "Example session - GitHub Copilot",
+                 "agent_session": {"agent": "copilot", "source": "herdr:copilot",
+                                   "kind": "id", "value": "session-1"}}
         with tempfile.TemporaryDirectory() as temporary, \
              mock.patch.dict(os.environ, {"XDG_STATE_HOME": temporary, "HERDR_ACTIVE_PANE_ID": "w1:p1",
                                          "HERDR_SOCKET_PATH": "/tmp/herdr.sock"}), \
@@ -490,8 +511,9 @@ class PickerTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0][-1], "https://github.com/acme/app/pull/9")
 
     def test_pane_replacement_cannot_open_an_old_session_pr(self):
-        agent = {"agent": "copilot", "agent_session": {"agent": "copilot", "source": "herdr:copilot",
-                 "kind": "id", "value": "session-1"}}
+        agent = {"agent": "copilot", "terminal_title_stripped": "Example session - GitHub Copilot",
+                 "agent_session": {"agent": "copilot", "source": "herdr:copilot",
+                                   "kind": "id", "value": "session-1"}}
         replaced = dict(agent, agent_session=dict(agent["agent_session"], value="session-2"))
         with tempfile.TemporaryDirectory() as temporary, \
              mock.patch.dict(os.environ, {"XDG_STATE_HOME": temporary, "HERDR_ACTIVE_PANE_ID": "w1:p1",
@@ -510,8 +532,9 @@ class PickerTests(unittest.TestCase):
     def test_picker_command_shows_and_opens_selected_pr(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            agent = {"agent": "copilot", "agent_session": {"agent": "copilot", "source": "herdr:copilot",
-                     "kind": "id", "value": "session-1"}}
+            agent = {"agent": "copilot", "terminal_title_stripped": "Example session - GitHub Copilot",
+                     "agent_session": {"agent": "copilot", "source": "herdr:copilot",
+                                       "kind": "id", "value": "session-1"}}
             herdr = root / "herdr"
             herdr.write_text("#!/bin/sh\nprintf '%s\\n' \"$FAKE_PANE\"\n")
             opener = root / ("open" if sys.platform == "darwin" else "xdg-open")
@@ -526,10 +549,12 @@ class PickerTests(unittest.TestCase):
             env = dict(os.environ, XDG_STATE_HOME=temporary, HERDR_ACTIVE_PANE_ID="w1:p1",
                        HERDR_SOCKET_PATH="/tmp/herdr.sock", HERDR_BIN_PATH=str(herdr),
                        FAKE_PANE=json.dumps({"result": {"pane": agent}}), FAKE_OPEN_LOG=str(root / "opened"),
-                       PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
-            result = subprocess.run([sys.executable, pr_tracker.__file__, "pick"], env=env, input="9\n",
+                       PATH=f"{root}{os.pathsep}{os.environ['PATH']}", COLUMNS="80", LINES="24")
+            result = subprocess.run([sys.executable, pr_tracker.__file__, "pick"], env=env, input="n\nn\n9\n",
                                     text=True, capture_output=True, check=True)
-            self.assertIn("9. acme/app#9 PR 9", result.stdout)
+            self.assertIn("Select pull request for Example session", result.stdout)
+            self.assertIn("Page 3/3", result.stdout)
+            self.assertIn("Repo: acme/app#9", result.stdout)
             self.assertEqual((root / "opened").read_text().strip(), "https://github.com/acme/app/pull/9")
 
 

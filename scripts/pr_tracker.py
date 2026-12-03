@@ -4,10 +4,13 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -420,6 +423,32 @@ def update_session(session, refs=(), reset_status=False, network_budget=NETWORK_
     return True
 
 
+def picker_box(index, pr, columns, color):
+    status = pr.get("status", "unknown")
+    colors = {"review": "38;2;38;139;210", "ready": "38;2;133;153;0",
+              "draft": "38;2;131;148;150", "unknown": "38;2;131;148;150",
+              "checks": "38;2;181;137;0", "blocked": "38;2;220;50;47"}
+    width = max(20, columns - 2)
+    top = f"┌─ {index} " + "─" * max(0, width - len(str(index)) - 5) + "┐"
+    bottom = "└" + "─" * (width - 2) + "┘"
+    rows = []
+    for label, value in (("Title", pr.get("title") or "(untitled)"),
+                         ("Repo", f"{pr['repo']}#{pr['number']}"), ("Status", status)):
+        text = "".join(char if char.isprintable() else " " for char in value)
+        for line in textwrap.wrap(f"{label}: {text}", width=width - 4, subsequent_indent="  ") or [""]:
+            row, cells = "", 0
+            for char in line:
+                size = 0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in "WF" else 1
+                if cells + size > width - 4:
+                    rows.append((row, cells))
+                    row, cells = "", 0
+                row += char
+                cells += size
+            rows.append((row, cells))
+    lines = [top] + [f"│ {row}{' ' * (width - 4 - cells)} │" for row, cells in rows] + [bottom]
+    return [f"\033[{colors[status]}m{line}\033[0m" for line in lines] if color else lines
+
+
 def pick():
     import pr_status
 
@@ -427,10 +456,11 @@ def pick():
     if not pane or not socket:
         raise ValueError("run the picker from a Herdr pane")
 
-    def pane_session():
-        return pr_status.copilot_session(pr_status.herdr("pane", "get", pane)["result"]["pane"])
+    def pane_info():
+        return pr_status.herdr("pane", "get", pane)["result"]["pane"]
 
-    session = pane_session()
+    current = pane_info()
+    session = pr_status.copilot_session(current)
     if not session:
         raise ValueError("the active pane is not a Copilot session")
     with locked_store(session) as path:
@@ -439,16 +469,40 @@ def pick():
             raise ValueError("the active pane is not tracked")
         prs = load_prs(path)
 
-    if not prs:
-        print("No tracked PRs.")
+    name = current.get("terminal_title_stripped") or session
+    name = "".join(char if char.isprintable() else " " for char in name)
+    if name.endswith(" - GitHub Copilot"):
+        name = name[:-len(" - GitHub Copilot")]
+    columns, rows = shutil.get_terminal_size((80, 24))
+    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    pages, page = [], []
+    remaining = max(5, rows - 5)
     for index, pr in enumerate(prs, 1):
-        title = "".join(char if char.isprintable() else " " for char in pr.get("title", ""))
-        print(f"{index}. {pr['repo']}#{pr['number']} {title}")
+        box = picker_box(index, pr, columns, color)
+        if page and len(box) + 1 > remaining:
+            pages.append(page)
+            page, remaining = [], max(5, rows - 5)
+        page.extend(box + [""])
+        remaining -= len(box) + 1
+    pages.append(page)
+    page_number = 0
     try:
         while True:
-            choice = input("PR number (Enter to cancel): ").strip()
+            if sys.stdout.isatty():
+                print("\033[2J\033[H", end="")
+            print(f"Select pull request for {name}\n")
+            print("\n".join(pages[page_number]) if prs else "No tracked PRs.")
+            if len(pages) > 1:
+                print(f"Page {page_number + 1}/{len(pages)} (n: next, p: previous)")
+            choice = input("PR number (Enter to cancel): ").strip().lower()
             if not choice:
                 return 0
+            if choice == "n" and page_number < len(pages) - 1:
+                page_number += 1
+                continue
+            if choice == "p" and page_number > 0:
+                page_number -= 1
+                continue
             if choice.isascii() and choice.isdigit() and 1 <= int(choice) <= len(prs):
                 pr = prs[int(choice) - 1]
                 break
@@ -457,7 +511,7 @@ def pick():
         return 0
 
     with locked_store(session) as path:
-        if (pane_session() != session or active_session(path) != active
+        if (pr_status.copilot_session(pane_info()) != session or active_session(path) != active
                 or not any(p["repo"].lower() == pr["repo"].lower() and p["number"] == pr["number"]
                            for p in load_prs(path))):
             raise ValueError("the pane or PR list changed; open the picker again")
