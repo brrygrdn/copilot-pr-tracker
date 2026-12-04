@@ -15,7 +15,7 @@ def classify(pr, contexts):
         return "unknown"
     queue = pr.get("mergeQueueEntry")
     if queue:
-        return "blocked" if queue.get("state") == "UNMERGEABLE" else "queued"
+        return "blocked" if queue.get("state") == "UNMERGEABLE" else "merging"
     failed, pending, unknown = False, False, False
     for context in contexts:
         if context.get("isRequired") is False:

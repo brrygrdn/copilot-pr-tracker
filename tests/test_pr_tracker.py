@@ -89,6 +89,16 @@ class StackTests(unittest.TestCase):
 
 
 class PersistenceTests(unittest.TestCase):
+    def test_saved_queued_status_loads_as_merging(self):
+        path = self.write_state(1)
+        prs = json.loads(path.read_text())
+        prs[0]["status"] = "queued"
+        path.write_text(json.dumps(prs))
+        loaded = pr_tracker.load_prs(path)
+        self.assertEqual(loaded[0]["status"], "merging")
+        pr_tracker.report(loaded)
+        self.assertIn("pr1=[merging] acme/app#1", self.command.call_args.args[0])
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -474,10 +484,10 @@ class RefreshTests(unittest.TestCase):
 
 
 class PickerTests(unittest.TestCase):
-    def test_queued_pr_uses_green_in_the_picker(self):
-        lines = pr_tracker.picker_box(1, {"repo": "acme/app", "number": 7, "status": "queued"}, 60, True)
+    def test_merging_pr_uses_green_in_the_picker(self):
+        lines = pr_tracker.picker_box(1, {"repo": "acme/app", "number": 7, "status": "merging"}, 60, True)
         self.assertTrue(all(line.startswith("\033[38;2;133;153;0m") for line in lines))
-        self.assertIn("Status: queued", lines[-2])
+        self.assertIn("Status: merging", lines[-2])
 
     def test_box_separates_fields_and_colors_by_status(self):
         pr = {"repo": "acme/app", "number": 7, "title": "Fix issue", "status": "checks"}

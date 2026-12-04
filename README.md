@@ -43,14 +43,14 @@ Add or merge this into `~/.config/herdr/config.toml`. If you already have a Copi
 copilot = [
   ["state_icon", "agent", "state_text"],
   ["terminal_title_stripped"],
-  [{ token = "$pr1", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr2", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr3", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr4", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr5", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr6", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr7", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr8", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr1", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr2", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr3", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr4", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr5", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr6", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr7", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr8", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
   ["workspace", "tab"],
 ]
 ```
@@ -121,7 +121,7 @@ Rows show their status as well as a colour:
 | --- | --- | --- |
 | `review` | Blue | Needs review or changes requested |
 | `ready` | Green | Ready to merge |
-| `queued` | Green | In the merge queue |
+| `merging` | Green | In the merge queue |
 | `draft` | Grey | Draft PR |
 | `checks` | Yellow | Required checks pending |
 | `blocked` | Red | Conflicts, an out-of-date branch (`BEHIND`), failing or stale required checks, an unmergeable queue entry, or another merge restriction (`BLOCKED`) not explained by pending checks or reviews |
