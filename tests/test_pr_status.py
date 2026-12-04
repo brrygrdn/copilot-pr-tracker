@@ -297,7 +297,9 @@ print(json.dumps(result))
 """)
             gh = root / "gh"
             gh.write_text("""#!/usr/bin/env python3
-import json, sys
+import json, os, sys, time
+if any('isDraft' in arg for arg in sys.argv):
+    time.sleep(float(os.environ.get('FAKE_STATUS_DELAY', '0')))
 if any('stacks?' in arg for arg in sys.argv):
     print('[]')
 else:
@@ -315,6 +317,7 @@ else:
             env = dict(os.environ, XDG_STATE_HOME=temporary, HERDR_ENV="1", HERDR_PANE_ID="w1:p1",
                        HERDR_SOCKET_PATH="/tmp/fake.sock", HERDR_BIN_PATH=str(herdr),
                        COPILOT_AGENT_SESSION_ID="session-1", FAKE_AGENT=str(identity),
+                       FAKE_STATUS_DELAY="4",
                        FAKE_LOG=str(root / "reports"), PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
             directory = root / "herdr-copilot-prs"
             directory.mkdir()
@@ -327,6 +330,7 @@ else:
                            text=True, check=True, capture_output=True)
             self.assertEqual(json.loads(identity.read_text())["agent_session"]["value"], "session-1")
             self.assertEqual(json.loads(state.read_text())[0]["status"], "draft")
+            env.pop("FAKE_STATUS_DELAY")
             subprocess.run([sys.executable, str(scripts / "pr_status.py")], env=env, check=True, capture_output=True)
             self.assertEqual(json.loads(state.read_text())[0]["status"], "draft")
             reports = [json.loads(line) for line in (root / "reports").read_text().splitlines()]

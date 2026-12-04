@@ -187,7 +187,7 @@ class PersistenceTests(unittest.TestCase):
                 with mock.patch.object(pr_tracker.time, "time_ns",
                                        side_effect=[123456789, 123456790, 123456791]):
                     pr_tracker.handle_event("session-start", {"sessionId": "session-1", "source": reason})
-                self.status.assert_called_once_with("session-1", timeout=6)
+                self.status.assert_called_once_with("session-1", timeout=12)
 
     def test_matching_identity_is_not_released(self):
         pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
@@ -206,7 +206,7 @@ class PersistenceTests(unittest.TestCase):
                       "".join(call.args[0] for call in stderr.write.call_args_list))
         self.assertEqual(self.agent["agent_session"]["value"], "codex-session")
         self.assertFalse(any(call.args[0][2] == "release-agent" for call in self.command.call_args_list))
-        self.status.assert_called_once_with("session-1", timeout=6)
+        self.status.assert_called_once_with("session-1", timeout=12)
 
     def test_identity_repair_is_bounded_and_reports_rejected_readback(self):
         self.agent["agent_session"] = {
@@ -254,7 +254,7 @@ class PersistenceTests(unittest.TestCase):
                 self.assertIn("could not report Copilot session identity",
                               "".join(call.args[0] for call in stderr.write.call_args_list))
                 self.assertEqual(self.command.call_args.args[0].count("--clear-token"), 8)
-                self.status.assert_called_once_with("session-1", timeout=6)
+                self.status.assert_called_once_with("session-1", timeout=12)
 
     def test_session_end_clears_pane_but_preserves_prs_for_resume(self):
         path = self.write_state(42)
@@ -327,12 +327,12 @@ class PersistenceTests(unittest.TestCase):
 
     def test_start_and_pr_capture_refresh_status_immediately(self):
         pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
-        self.status.assert_called_once_with("session-1", timeout=6)
+        self.status.assert_called_once_with("session-1", timeout=12)
         self.status.reset_mock()
         event = shell_event("gh pr create", "https://github.com/acme/app/pull/42")
         event["sessionId"] = "session-1"
         pr_tracker.handle_event("post-tool", event)
-        self.status.assert_called_once_with("session-1", timeout=6)
+        self.status.assert_called_once_with("session-1", timeout=12)
 
     def test_no_side_effects_outside_herdr(self):
         with mock.patch.dict(os.environ, {"HERDR_ENV": "0"}):

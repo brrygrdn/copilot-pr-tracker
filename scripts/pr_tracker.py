@@ -414,7 +414,7 @@ def handle_event(event, payload):
                   file=sys.stderr)
     update_session(session, refs, reset_status=event == "session-start", network_budget=8)
     import pr_status
-    pr_status.poll_current(session, timeout=6)
+    pr_status.poll_current(session, timeout=12)
 
 
 def update_session(session, refs=(), reset_status=False, network_budget=NETWORK_BUDGET):
