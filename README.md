@@ -135,9 +135,9 @@ Colours reflect the most recent successful poll, not live data. If both attempts
 
 The plugin records successful `gh pr create` shell calls and GitHub MCP `create_pull_request` calls made by Copilot inside Herdr. It saves the resulting github.com PR URLs per Copilot session and reports up to eight rows without a metadata expiry. Extra PRs remain saved even when they do not fit in the sidebar.
 
-When a session ends, its sidebar rows are cleared so the next session in that pane does not inherit them. The saved PR list is kept and restored when that session resumes. A forced termination cannot run the cleanup hook; any leftover rows are cleared when the next session's startup hook runs.
+When a session ends, its sidebar rows are cleared only if its active marker matches the pane and Herdr still identifies it as the current session. Delayed exit hooks from older sessions cannot clear a newer session's rows. The saved PR list is kept and restored when that session resumes. A forced termination cannot run the cleanup hook; any leftover rows are cleared when the next session's startup hook runs.
 
-On session start or resume, the plugin also reports the hook's session ID to Herdr to repair stale identity in reused panes. This does not change the agent's working/idle state. Identity-reporting failures emit a warning without stopping PR refresh; status polling still refuses to update a mismatched pane.
+On session start or resume, the plugin reports the hook's session ID to Herdr and reads it back to verify acceptance. If Herdr retains an older Copilot ID, the plugin releases that registration and reports the current ID again without stopping Copilot; Herdr metadata may reset briefly. It never releases another agent's registration. Identity-reporting failures emit a warning without stopping PR refresh; status polling still refuses to update a mismatched pane. Cached statuses reset to `unknown` on start/resume until a fresh status lookup succeeds.
 
 On session start or resume, after a new PR is recorded, and when a manual refresh or add is requested, it reconciles the saved list with GitHub using `gh`:
 

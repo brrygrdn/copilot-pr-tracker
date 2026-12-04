@@ -275,7 +275,14 @@ agent = json.loads(identity.read_text())
 if args[:3] == ['session', 'list', '--json']:
     result = {'sessions': [{'name': 'default', 'running': True, 'socket_path': '/tmp/fake.sock'}]}
 elif 'report-agent-session' in args:
-    agent['agent_session']['value'] = args[args.index('--agent-session-id') + 1]
+    session = args[args.index('--agent-session-id') + 1]
+    if agent['agent_session'] is None or agent['agent_session']['value'] == session:
+        agent['agent_session'] = {'agent': 'copilot', 'source': 'herdr:copilot',
+                                  'kind': 'id', 'value': session}
+        identity.write_text(json.dumps(agent))
+    result = {'result': {}}
+elif 'release-agent' in args:
+    agent['agent_session'] = None
     identity.write_text(json.dumps(agent))
     result = {'result': {}}
 elif 'report-metadata' in args:
@@ -296,7 +303,7 @@ if any('stacks?' in arg for arg in sys.argv):
 else:
     pr = {'state': 'OPEN', 'title': 'PR', 'baseRefName': 'main', 'headRefName': 'branch',
           'createdAt': '2026-01-01T00:00:00Z',
-          'isDraft': False, 'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',
+          'isDraft': True, 'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',
           'reviewDecision': None, 'headRefOid': 'abc', 'commits': {'nodes': [{'commit': {
               'statusCheckRollup': {'contexts': {'nodes': [{'__typename': 'StatusContext',
                   'state': 'PENDING', 'isRequired': True}],
@@ -316,14 +323,14 @@ else:
                                           "base": "main", "head": "branch"}]))
             scripts = Path(pr_status.__file__).parent
             subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), "session-start"], env=env,
-                           input=json.dumps({"sessionId": "session-1", "reason": "resume"}),
+                           input=json.dumps({"sessionId": "session-1", "source": "resume"}),
                            text=True, check=True, capture_output=True)
             self.assertEqual(json.loads(identity.read_text())["agent_session"]["value"], "session-1")
-            self.assertEqual(json.loads(state.read_text())[0]["status"], "checks")
+            self.assertEqual(json.loads(state.read_text())[0]["status"], "draft")
             subprocess.run([sys.executable, str(scripts / "pr_status.py")], env=env, check=True, capture_output=True)
-            self.assertEqual(json.loads(state.read_text())[0]["status"], "checks")
+            self.assertEqual(json.loads(state.read_text())[0]["status"], "draft")
             reports = [json.loads(line) for line in (root / "reports").read_text().splitlines()]
-            self.assertIn("pr1=[checks] acme/app#1 · PR", reports[-1])
+            self.assertIn("pr1=[draft] acme/app#1 · PR", reports[-1])
             self.assertIn("--seq", reports[-1])
 
             refresh = subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), "refresh"], env=env,

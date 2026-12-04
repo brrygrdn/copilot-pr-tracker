@@ -361,17 +361,42 @@ def reconcile(prs, deadline):
     return [pr for group in sorted(components, key=age) for pr in group]
 
 
+def report_session(session):
+    import pr_status
+    pane = os.environ["HERDR_PANE_ID"]
+    deadline = time.monotonic() + 2
+    for attempt in range(2):
+        pr_status.herdr("pane", "report-agent-session", pane, "--source", "herdr:copilot",
+                        "--agent", "copilot", "--agent-session-id", session,
+                        "--seq", str(time.time_ns()), deadline=deadline)
+        current = pr_status.herdr("pane", "get", pane, deadline=deadline)["result"]["pane"]
+        detected = pr_status.copilot_session(current)
+        if detected == session:
+            return
+        if attempt or not detected:
+            raise ValueError("Herdr did not accept the current Copilot session ID")
+        # Herdr acknowledges conflicting Copilot IDs without replacing them.
+        pr_status.herdr("pane", "release-agent", pane, "--source", "herdr:copilot",
+                        "--agent", "copilot", "--seq", str(time.time_ns()), deadline=deadline)
+
+
 def handle_event(event, payload):
     if os.environ.get("HERDR_ENV") != "1" or not os.environ.get("HERDR_PANE_ID"):
         return
     session = payload.get("sessionId")
     if event == "session-end":
+        sequence = time.monotonic_ns()
         with locked_store(session) as path:
             active = active_session(path)
-            if (isinstance(active, dict) and active.get("pane") == os.environ["HERDR_PANE_ID"]
-                    and active.get("socket") == os.environ.get("HERDR_SOCKET_PATH")):
-                path.with_suffix(".active").unlink(missing_ok=True)
-            report([])
+            if (not isinstance(active, dict) or active.get("pane") != os.environ["HERDR_PANE_ID"]
+                    or active.get("socket") != os.environ.get("HERDR_SOCKET_PATH")):
+                return
+            path.with_suffix(".active").unlink(missing_ok=True)
+            import pr_status
+            current = pr_status.herdr("pane", "get", os.environ["HERDR_PANE_ID"],
+                                      deadline=time.monotonic() + 2)["result"]["pane"]
+            if pr_status.copilot_session(current) == session:
+                report([], sequence=sequence)
         return
     refs = created_prs(payload) if event == "post-tool" else []
     if event == "post-tool" and not refs:
@@ -379,18 +404,13 @@ def handle_event(event, payload):
     if event not in {"post-tool", "session-start"}:
         raise ValueError("invalid event")
     if event == "session-start":
-        sequence = time.time_ns()
         with locked_store(session) as path:
             mark_session(path)
         try:
-            subprocess.run(
-                [os.environ.get("HERDR_BIN_PATH") or "herdr", "pane", "report-agent-session",
-                 os.environ["HERDR_PANE_ID"], "--source", "herdr:copilot", "--agent", "copilot",
-                 "--agent-session-id", session, "--seq", str(sequence)],
-                capture_output=True, check=True, timeout=2)
-        except (OSError, subprocess.SubprocessError) as error:
+            report_session(session)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
             print(f"copilot-pr-tracker: could not report Copilot session identity "
-                  f"({type(error).__name__}); status refresh will still verify the pane",
+                  f"({type(error).__name__}: {error}); status refresh will still verify the pane",
                   file=sys.stderr)
     update_session(session, refs, reset_status=event == "session-start", network_budget=8)
     import pr_status

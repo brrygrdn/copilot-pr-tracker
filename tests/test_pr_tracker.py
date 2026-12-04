@@ -112,6 +112,9 @@ class PersistenceTests(unittest.TestCase):
         self.addCleanup(self.env.stop)
         self.run_patch = mock.patch.object(pr_tracker.subprocess, "run")
         self.command = self.run_patch.start()
+        self.agent = {"agent": "copilot", "agent_session": None}
+        self.hook_sequence = 0
+        self.command.side_effect = self.fake_herdr
         self.addCleanup(self.run_patch.stop)
         self.refresh_patch = mock.patch.object(pr_tracker, "refresh_details", return_value={})
         self.refresh = self.refresh_patch.start()
@@ -123,6 +126,23 @@ class PersistenceTests(unittest.TestCase):
         self.status = self.status_patch.start()
         self.addCleanup(self.status_patch.stop)
         self.directory = Path(self.temporary.name) / "herdr-copilot-prs"
+
+    def fake_herdr(self, command, **kwargs):
+        operation = command[2]
+        if operation in {"release-agent", "report-agent-session"}:
+            sequence = int(command[command.index("--seq") + 1])
+            if sequence > self.hook_sequence:
+                self.hook_sequence = sequence
+                if operation == "release-agent":
+                    self.agent["agent_session"] = None
+                else:
+                    session = command[command.index("--agent-session-id") + 1]
+                    current = self.agent["agent_session"]
+                    if current is None or current["value"] == session:
+                        self.agent["agent_session"] = {
+                            "agent": "copilot", "source": "herdr:copilot", "kind": "id", "value": session}
+        result = {"result": {"pane": self.agent}} if operation == "get" else {"result": {}}
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(result), stderr="")
 
     def test_restores_existing_state_and_clears_unused_slots_without_expiry(self):
         self.directory.mkdir(mode=0o755)
@@ -148,20 +168,63 @@ class PersistenceTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.command.reset_mock()
                 self.status.reset_mock()
+                self.agent["agent_session"] = {
+                    "agent": "copilot", "source": "herdr:copilot", "kind": "id", "value": "old-session"}
+                self.hook_sequence = 0
 
                 def check_identity(session, timeout):
                     self.assertEqual(session, "session-1")
-                    self.assertEqual(self.command.call_args_list[0], mock.call(
-                        ["fake-herdr", "pane", "report-agent-session", "w1:p1",
-                         "--source", "herdr:copilot", "--agent", "copilot",
-                         "--agent-session-id", "session-1", "--seq", "123456789"],
-                        capture_output=True, check=True, timeout=2))
+                    self.assertEqual(self.agent["agent_session"]["value"], session)
+                    operations = [call.args[0][2] for call in self.command.call_args_list]
+                    self.assertEqual(operations[:5], [
+                        "report-agent-session", "get", "release-agent", "report-agent-session", "get"])
+                    sequences = [int(call.args[0][-1]) for call in self.command.call_args_list
+                                 if call.args[0][2] in {"release-agent", "report-agent-session"}]
+                    self.assertEqual(sequences, [123456789, 123456790, 123456791])
                     return True
 
                 self.status.side_effect = check_identity
-                with mock.patch.object(pr_tracker.time, "time_ns", return_value=123456789):
-                    pr_tracker.handle_event("session-start", {"sessionId": "session-1", "reason": reason})
+                with mock.patch.object(pr_tracker.time, "time_ns",
+                                       side_effect=[123456789, 123456790, 123456791]):
+                    pr_tracker.handle_event("session-start", {"sessionId": "session-1", "source": reason})
                 self.status.assert_called_once_with("session-1", timeout=6)
+
+    def test_matching_identity_is_not_released(self):
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        self.command.reset_mock()
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1", "source": "resume"})
+        operations = [call.args[0][2] for call in self.command.call_args_list]
+        self.assertIn("get", operations)
+        self.assertNotIn("release-agent", operations)
+
+    def test_identity_readback_failure_warns_without_releasing_another_agent(self):
+        self.agent = {"agent": "codex", "agent_session": {
+            "agent": "codex", "source": "herdr:codex", "kind": "id", "value": "codex-session"}}
+        with mock.patch("sys.stderr") as stderr:
+            pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        self.assertIn("could not report Copilot session identity",
+                      "".join(call.args[0] for call in stderr.write.call_args_list))
+        self.assertEqual(self.agent["agent_session"]["value"], "codex-session")
+        self.assertFalse(any(call.args[0][2] == "release-agent" for call in self.command.call_args_list))
+        self.status.assert_called_once_with("session-1", timeout=6)
+
+    def test_identity_repair_is_bounded_and_reports_rejected_readback(self):
+        self.agent["agent_session"] = {
+            "agent": "copilot", "source": "herdr:copilot", "kind": "id", "value": "old-session"}
+
+        def ignore_release(command, **kwargs):
+            if command[2] == "release-agent":
+                return subprocess.CompletedProcess(command, 0, stdout='{"result": {}}', stderr="")
+            return self.fake_herdr(command, **kwargs)
+
+        self.command.side_effect = ignore_release
+        with mock.patch("sys.stderr") as stderr:
+            pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        self.assertIn("Herdr did not accept the current Copilot session ID",
+                      "".join(call.args[0] for call in stderr.write.call_args_list))
+        operations = [call.args[0][2] for call in self.command.call_args_list]
+        self.assertEqual(operations.count("release-agent"), 1)
+        self.assertEqual(operations.count("report-agent-session"), 2)
 
     def test_pr_capture_and_session_end_do_not_report_identity(self):
         self.refresh.return_value = self.details({42: "OPEN"})
@@ -183,7 +246,7 @@ class PersistenceTests(unittest.TestCase):
                 def fail_identity(command, **kwargs):
                     if command[2] == "report-agent-session":
                         raise error
-                    return subprocess.CompletedProcess(command, 0)
+                    return self.fake_herdr(command, **kwargs)
 
                 self.command.side_effect = fail_identity
                 with mock.patch("sys.stderr") as stderr:
@@ -197,7 +260,8 @@ class PersistenceTests(unittest.TestCase):
         path = self.write_state(42)
         self.refresh.return_value = self.details({42: "OPEN"})
         pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
-        self.assertIn("pr1=[unknown] acme/app#42", self.command.call_args_list[1].args[0])
+        reports = [call.args[0] for call in self.command.call_args_list if call.args[0][2] == "report-metadata"]
+        self.assertIn("pr1=[unknown] acme/app#42", reports[0])
         saved = path.read_text()
         self.refresh.reset_mock()
         self.stacks.reset_mock()
@@ -215,6 +279,40 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(self.command.call_args.args[0].count("--clear-token"), 8)
         pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
         self.assertIn("pr1=[unknown] acme/app#42 · T42", self.command.call_args.args[0])
+
+    def test_obsolete_session_end_cannot_clear_current_session_rows(self):
+        path = self.write_state(42)
+        self.refresh.return_value = self.details({42: "OPEN"})
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        active = pr_tracker.active_session(path)
+        saved = path.read_text()
+        for old_pane in (None, "w2:p1", "w1:p1"):
+            with self.subTest(old_pane=old_pane):
+                if old_pane:
+                    with mock.patch.dict(os.environ, HERDR_PANE_ID=old_pane), \
+                         pr_tracker.locked_store("old-session") as old_path:
+                        pr_tracker.mark_session(old_path)
+                self.command.reset_mock()
+                pr_tracker.handle_event("session-end", {"sessionId": "old-session"})
+                self.assertFalse(any(call.args[0][2] == "report-metadata"
+                                     for call in self.command.call_args_list))
+                self.assertEqual(pr_tracker.active_session(path), active)
+                self.assertEqual(path.read_text(), saved)
+
+    def test_session_end_sequence_precedes_identity_check(self):
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        checked_at = []
+
+        def pane_get(command, **kwargs):
+            if command[2] == "get":
+                checked_at.append(time.monotonic_ns())
+            return self.fake_herdr(command, **kwargs)
+
+        self.command.side_effect = pane_get
+        with mock.patch.object(pr_tracker, "report") as report:
+            pr_tracker.handle_event("session-end", {"sessionId": "session-1"})
+        report.assert_called_once()
+        self.assertLess(report.call_args.kwargs["sequence"], checked_at[0])
 
     def test_records_and_deduplicates_without_herdr_expiry(self):
         event = shell_event("gh pr create", "https://github.com/acme/app/pull/42")
