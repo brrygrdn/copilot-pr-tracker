@@ -207,7 +207,14 @@ def poll_current(session, timeout=90):
         if not server:
             return False
         agent = herdr("--session", server["name"], "pane", "get", pane, deadline=deadline)["result"]["pane"]
-        return copilot_session(agent) == session and poll_agent(server, agent, deadline)
+        detected = copilot_session(agent)
+        if detected != session:
+            print(f"copilot-pr-tracker: status refresh failed: session mismatch in pane {pane}: "
+                  f"expected {session}, Herdr reports {detected or 'no Copilot session'}. "
+                  "Restart or resume Copilot in this pane so Herdr detects its current session.",
+                  file=sys.stderr)
+            return False
+        return poll_agent(server, agent, deadline)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
         print(f"copilot-pr-tracker: status refresh failed: {error_detail(error)}", file=sys.stderr)
         return False

@@ -143,11 +143,61 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(command.count("--clear-token"), 8)
         self.assertIn("pr1", command)
 
+    def test_start_and_resume_report_identity_before_status_refresh(self):
+        for reason in ("startup", "resume"):
+            with self.subTest(reason=reason):
+                self.command.reset_mock()
+                self.status.reset_mock()
+
+                def check_identity(session, timeout):
+                    self.assertEqual(session, "session-1")
+                    self.assertEqual(self.command.call_args_list[0], mock.call(
+                        ["fake-herdr", "pane", "report-agent-session", "w1:p1",
+                         "--source", "herdr:copilot", "--agent", "copilot",
+                         "--agent-session-id", "session-1", "--seq", "123456789"],
+                        capture_output=True, check=True, timeout=2))
+                    return True
+
+                self.status.side_effect = check_identity
+                with mock.patch.object(pr_tracker.time, "time_ns", return_value=123456789):
+                    pr_tracker.handle_event("session-start", {"sessionId": "session-1", "reason": reason})
+                self.status.assert_called_once_with("session-1", timeout=6)
+
+    def test_pr_capture_and_session_end_do_not_report_identity(self):
+        self.refresh.return_value = self.details({42: "OPEN"})
+        event = shell_event("gh pr create", "https://github.com/acme/app/pull/42")
+        event["sessionId"] = "session-1"
+        pr_tracker.handle_event("post-tool", event)
+        pr_tracker.handle_event("session-end", {"sessionId": "session-1"})
+        self.assertTrue(self.command.called)
+        self.assertTrue(all(call.args[0][2] != "report-agent-session"
+                            for call in self.command.call_args_list))
+
+    def test_identity_report_failure_warns_and_preserves_pr_refresh(self):
+        for error in (OSError("unavailable"), subprocess.CalledProcessError(1, "herdr"),
+                      subprocess.TimeoutExpired("herdr", 2)):
+            with self.subTest(error=error):
+                self.command.reset_mock()
+                self.status.reset_mock()
+
+                def fail_identity(command, **kwargs):
+                    if command[2] == "report-agent-session":
+                        raise error
+                    return subprocess.CompletedProcess(command, 0)
+
+                self.command.side_effect = fail_identity
+                with mock.patch("sys.stderr") as stderr:
+                    pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+                self.assertIn("could not report Copilot session identity",
+                              "".join(call.args[0] for call in stderr.write.call_args_list))
+                self.assertEqual(self.command.call_args.args[0].count("--clear-token"), 8)
+                self.status.assert_called_once_with("session-1", timeout=6)
+
     def test_session_end_clears_pane_but_preserves_prs_for_resume(self):
         path = self.write_state(42)
         self.refresh.return_value = self.details({42: "OPEN"})
         pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
-        self.assertIn("pr1=[unknown] acme/app#42", self.command.call_args_list[0].args[0])
+        self.assertIn("pr1=[unknown] acme/app#42", self.command.call_args_list[1].args[0])
         saved = path.read_text()
         self.refresh.reset_mock()
         self.stacks.reset_mock()
@@ -202,8 +252,10 @@ class PersistenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pr_tracker.handle_event("post-tool", event)
         self.assertEqual(path.read_text(), "not JSON")
+        self.command.reset_mock()
         with self.assertRaises(ValueError):
             pr_tracker.handle_event("session-start", {"sessionId": "../other"})
+        self.command.assert_not_called()
 
     def test_refresh_updates_titles_and_reorders_existing_stack(self):
         self.directory.mkdir()

@@ -137,6 +137,8 @@ The plugin records successful `gh pr create` shell calls and GitHub MCP `create_
 
 When a session ends, its sidebar rows are cleared so the next session in that pane does not inherit them. The saved PR list is kept and restored when that session resumes. A forced termination cannot run the cleanup hook; any leftover rows are cleared when the next session's startup hook runs.
 
+On session start or resume, the plugin also reports the hook's session ID to Herdr to repair stale identity in reused panes. This does not change the agent's working/idle state. Identity-reporting failures emit a warning without stopping PR refresh; status polling still refuses to update a mismatched pane.
+
 On session start or resume, after a new PR is recorded, and when a manual refresh or add is requested, it reconciles the saved list with GitHub using `gh`:
 
 - Each saved PR is looked up in GitHub's [native stacks](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests-apis-and-webhooks). Open stack members the session missed are added, in native base-to-tip order, even when the saved PR has since merged.

@@ -379,8 +379,19 @@ def handle_event(event, payload):
     if event not in {"post-tool", "session-start"}:
         raise ValueError("invalid event")
     if event == "session-start":
+        sequence = time.time_ns()
         with locked_store(session) as path:
             mark_session(path)
+        try:
+            subprocess.run(
+                [os.environ.get("HERDR_BIN_PATH") or "herdr", "pane", "report-agent-session",
+                 os.environ["HERDR_PANE_ID"], "--source", "herdr:copilot", "--agent", "copilot",
+                 "--agent-session-id", session, "--seq", str(sequence)],
+                capture_output=True, check=True, timeout=2)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"copilot-pr-tracker: could not report Copilot session identity "
+                  f"({type(error).__name__}); status refresh will still verify the pane",
+                  file=sys.stderr)
     update_session(session, refs, reset_status=event == "session-start", network_budget=8)
     import pr_status
     pr_status.poll_current(session, timeout=6)

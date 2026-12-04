@@ -162,6 +162,24 @@ class PollTests(unittest.TestCase):
         self.report = self.report_patch.start()
         self.addCleanup(self.report_patch.stop)
 
+    def test_current_session_mismatch_explains_failure_without_polling(self):
+        for detected in ("old-session", None):
+            agent = dict(self.agent, agent_session=dict(self.agent["agent_session"], value=detected))
+            stderr = io.StringIO()
+            with self.subTest(detected=detected), mock.patch.object(pr_status, "herdr", side_effect=[
+                {"sessions": [dict(self.server, running=True)]}, {"result": {"pane": agent}}
+            ]), mock.patch.object(pr_status, "poll_agent") as poll, redirect_stderr(stderr):
+                self.assertFalse(pr_status.poll_current("session-1"))
+                poll.assert_not_called()
+                message = stderr.getvalue()
+                self.assertIn("session mismatch", message)
+                self.assertIn("w1:p1", message)
+                self.assertIn("session-1", message)
+                self.assertIn(detected or "no Copilot session", message)
+                self.assertIn("Restart or resume Copilot", message)
+            self.report.assert_not_called()
+            self.assertEqual(json.loads(self.path.read_text()), [self.pr])
+
     def test_saves_and_reports_status_for_the_matching_session(self):
         for status in ("ready", "merging"):
             with self.subTest(status=status), mock.patch.object(
@@ -239,19 +257,27 @@ class PollTests(unittest.TestCase):
             self.assertEqual(pr_status.main(), 1)
 
 class IntegrationTests(unittest.TestCase):
-    def test_start_poll_refresh_and_end_with_isolated_tools(self):
+    def test_resume_repairs_stale_identity_then_polls_refreshes_and_ends(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             agent = {"pane_id": "w1:p1", "terminal_id": "term1", "agent": "copilot",
                      "agent_session": {"agent": "copilot", "source": "herdr:copilot",
-                                       "kind": "id", "value": "session-1"}}
+                                       "kind": "id", "value": "stale-session"}}
+            identity = root / "agent.json"
+            identity.write_text(json.dumps(agent))
             herdr = root / "herdr"
             herdr.write_text("""#!/usr/bin/env python3
 import json, os, sys
+from pathlib import Path
 args = sys.argv[1:]
-agent = json.loads(os.environ['FAKE_AGENT'])
+identity = Path(os.environ['FAKE_AGENT'])
+agent = json.loads(identity.read_text())
 if args[:3] == ['session', 'list', '--json']:
     result = {'sessions': [{'name': 'default', 'running': True, 'socket_path': '/tmp/fake.sock'}]}
+elif 'report-agent-session' in args:
+    agent['agent_session']['value'] = args[args.index('--agent-session-id') + 1]
+    identity.write_text(json.dumps(agent))
+    result = {'result': {}}
 elif 'report-metadata' in args:
     with open(os.environ['FAKE_LOG'], 'a') as log:
         log.write(json.dumps(args) + '\\n')
@@ -281,7 +307,7 @@ else:
             gh.chmod(0o700)
             env = dict(os.environ, XDG_STATE_HOME=temporary, HERDR_ENV="1", HERDR_PANE_ID="w1:p1",
                        HERDR_SOCKET_PATH="/tmp/fake.sock", HERDR_BIN_PATH=str(herdr),
-                       COPILOT_AGENT_SESSION_ID="session-1", FAKE_AGENT=json.dumps(agent),
+                       COPILOT_AGENT_SESSION_ID="session-1", FAKE_AGENT=str(identity),
                        FAKE_LOG=str(root / "reports"), PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
             directory = root / "herdr-copilot-prs"
             directory.mkdir()
@@ -290,7 +316,9 @@ else:
                                           "base": "main", "head": "branch"}]))
             scripts = Path(pr_status.__file__).parent
             subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), "session-start"], env=env,
-                           input=json.dumps({"sessionId": "session-1"}), text=True, check=True, capture_output=True)
+                           input=json.dumps({"sessionId": "session-1", "reason": "resume"}),
+                           text=True, check=True, capture_output=True)
+            self.assertEqual(json.loads(identity.read_text())["agent_session"]["value"], "session-1")
             self.assertEqual(json.loads(state.read_text())[0]["status"], "checks")
             subprocess.run([sys.executable, str(scripts / "pr_status.py")], env=env, check=True, capture_output=True)
             self.assertEqual(json.loads(state.read_text())[0]["status"], "checks")
