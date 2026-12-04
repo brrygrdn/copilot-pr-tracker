@@ -43,14 +43,14 @@ Add or merge this into `~/.config/herdr/config.toml`. If you already have a Copi
 copilot = [
   ["state_icon", "agent", "state_text"],
   ["terminal_title_stripped"],
-  [{ token = "$pr1", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr2", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr3", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr4", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr5", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr6", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr7", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr8", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr1", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr2", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr3", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr4", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr5", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr6", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr7", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr8", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[queued]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
   ["workspace", "tab"],
 ]
 ```
@@ -115,7 +115,19 @@ Use only one scheduler for a given installation; running both can cause overlapp
 
 The updater reads active local Herdr sessions, checks the first eight saved PRs per Copilot session, and updates their rows. A session must start or resume with this plugin version before it can be polled. It skips overlapping runs and panes whose session identity changed. If a displayed PR closes or merges, it reconciles the stack and checks the newly visible PRs.
 
-Rows show their status as well as a colour: blue `[review]` needs review, green `[ready]` is mergeable, grey `[draft]` is a draft, yellow `[checks]` has pending required checks, and red `[blocked]` has a conflict or failing required check. Draft takes precedence over other states. Grey `[unknown]` means GitHub could not establish the status; it is also shown until the first poll. Session start/resume and newly captured PRs trigger an immediate status refresh, and failed GitHub status requests are retried once. Optional checks do not affect the colour.
+Rows show their status as well as a colour:
+
+| Status | Colour | Meaning |
+| --- | --- | --- |
+| `review` | Blue | Needs review or changes requested |
+| `ready` | Green | Ready to merge |
+| `queued` | Green | In the merge queue |
+| `draft` | Grey | Draft PR |
+| `checks` | Yellow | Required checks pending |
+| `blocked` | Red | Conflicts, an out-of-date branch (`BEHIND`), failing or stale required checks, an unmergeable queue entry, or another merge restriction (`BLOCKED`) not explained by pending checks or reviews |
+| `unknown` | Grey | Status unavailable or not yet classified |
+
+Draft takes precedence over other states. Queue membership takes precedence over ordinary checks and mergeability fields; an `UNMERGEABLE` queue entry is shown as blocked. Optional checks do not affect the colour. Session start/resume and newly captured PRs trigger an immediate status refresh, and failed GitHub status requests are retried once.
 
 Colours reflect the most recent successful poll, not live data. If both attempts fail, the poll log includes the GitHub CLI error and affected rows become unknown; if the scheduler stops, the last status can become stale. The manual refresh and add commands also update visible PR statuses.
 

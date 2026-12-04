@@ -26,6 +26,17 @@ def check(state, required=True):
 
 
 class ClassificationTests(unittest.TestCase):
+    def test_merge_queue_membership_takes_precedence_over_mergeability_and_checks(self):
+        queued = detail(mergeable="UNKNOWN", mergeStateStatus="UNKNOWN", reviewDecision="APPROVED",
+                        mergeQueueEntry={"state": "MERGEABLE"})
+        self.assertEqual(pr_status.classify(queued, []), "queued")
+        self.assertEqual(pr_status.classify(queued, [check("PENDING")]), "queued")
+        self.assertEqual(pr_status.classify(dict(queued, isDraft=True), []), "draft")
+        self.assertEqual(pr_status.classify(dict(queued, mergeQueueEntry=None), []), "unknown")
+        for state in ("QUEUED", "AWAITING_CHECKS", "LOCKED"):
+            self.assertEqual(pr_status.classify(dict(queued, mergeQueueEntry={"state": state}), []), "queued")
+        self.assertEqual(pr_status.classify(dict(queued, mergeQueueEntry={"state": "UNMERGEABLE"}), []), "blocked")
+
     def test_priority_and_required_checks(self):
         cases = [
             (detail(isDraft=True, mergeable="CONFLICTING"), [check("FAILURE")], "draft"),
@@ -36,7 +47,12 @@ class ClassificationTests(unittest.TestCase):
             (detail(), [check("FAILURE", required=False)], "ready"),
             (detail(mergeStateStatus="UNSTABLE"), [check("FAILURE", required=False)], "ready"),
             (detail(mergeable="UNKNOWN"), [], "unknown"),
-            (detail(mergeStateStatus="BLOCKED"), [], "unknown"),
+            (detail(mergeStateStatus="BLOCKED"), [], "blocked"),
+            (detail(mergeStateStatus="BLOCKED"), [check("PENDING")], "checks"),
+            (detail(mergeStateStatus="BLOCKED", reviewDecision="REVIEW_REQUIRED"), [], "review"),
+            (detail(mergeStateStatus="BEHIND"), [], "blocked"),
+            (detail(mergeStateStatus="BEHIND"), [check("PENDING")], "blocked"),
+            (detail(isDraft=True, mergeStateStatus="BEHIND"), [], "draft"),
         ]
         for pr, checks, expected in cases:
             with self.subTest(pr=pr, checks=checks):
@@ -50,10 +66,22 @@ class ClassificationTests(unittest.TestCase):
         run.update(status="COMPLETED", conclusion="SKIPPED")
         self.assertEqual(pr_status.classify(detail(), [run]), "ready")
         run.update(conclusion="STALE")
-        self.assertEqual(pr_status.classify(detail(), [run]), "unknown")
+        self.assertEqual(pr_status.classify(detail(), [run]), "blocked")
+        run.update(isRequired=False)
+        self.assertEqual(pr_status.classify(detail(), [run]), "ready")
 
 
 class StatusLookupTests(unittest.TestCase):
+    def test_queries_and_classifies_merge_queue_membership(self):
+        pr = {**detail(mergeable="UNKNOWN", mergeStateStatus="UNKNOWN",
+                        mergeQueueEntry={"state": "MERGEABLE"}),
+              "state": "OPEN", "commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]}}
+        with mock.patch.object(pr_status.pr_tracker, "gh_api",
+                               return_value={"data": {"p0": {"pullRequest": pr}}}) as api:
+            result = pr_status.fetch_statuses([{"repo": "acme/app", "number": 1}], time.monotonic() + 10)
+        self.assertEqual(result, {("acme/app", 1): "queued"})
+        self.assertIn("mergeQueueEntry { state }", api.call_args.args[0][-1])
+
     def test_retries_a_transient_github_failure_once(self):
         pr = {**detail(), "state": "OPEN", "commits": {"nodes": [{"commit": {"statusCheckRollup": {
             "contexts": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}]}}
@@ -135,13 +163,15 @@ class PollTests(unittest.TestCase):
         self.addCleanup(self.report_patch.stop)
 
     def test_saves_and_reports_status_for_the_matching_session(self):
-        with mock.patch.object(pr_status, "fetch_statuses", return_value={("acme/app", 1): "ready"}):
-            pr_status.poll_agent(self.server, self.agent)
-        self.assertEqual(json.loads(self.path.read_text())[0]["status"], "ready")
-        args, kwargs = self.report.call_args
-        self.assertEqual(args[0][0]["status"], "ready")
-        self.assertEqual(kwargs["socket"], self.server["socket_path"])
-        self.assertGreater(kwargs["sequence"], 0)
+        for status in ("ready", "queued"):
+            with self.subTest(status=status), mock.patch.object(
+                    pr_status, "fetch_statuses", return_value={("acme/app", 1): status}):
+                pr_status.poll_agent(self.server, self.agent)
+                self.assertEqual(pr_status.pr_tracker.load_prs(self.path)[0]["status"], status)
+                args, kwargs = self.report.call_args
+                self.assertEqual(args[0][0]["status"], status)
+                self.assertEqual(kwargs["socket"], self.server["socket_path"])
+                self.assertGreater(kwargs["sequence"], 0)
 
     def test_ended_or_replaced_session_cannot_be_updated(self):
         def ended(*args):

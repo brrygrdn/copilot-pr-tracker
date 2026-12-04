@@ -25,7 +25,7 @@ SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_]*))")
 SLOTS = 8
-STATUSES = {"unknown", "review", "ready", "draft", "checks", "blocked"}
+STATUSES = {"unknown", "review", "ready", "queued", "draft", "checks", "blocked"}
 # Leaves headroom inside the 30-second hook timeout.
 NETWORK_BUDGET = 20
 
@@ -425,7 +425,7 @@ def update_session(session, refs=(), reset_status=False, network_budget=NETWORK_
 
 def picker_box(index, pr, columns, color):
     status = pr.get("status", "unknown")
-    colors = {"review": "38;2;38;139;210", "ready": "38;2;133;153;0",
+    colors = {"review": "38;2;38;139;210", "ready": "38;2;133;153;0", "queued": "38;2;133;153;0",
               "draft": "38;2;131;148;150", "unknown": "38;2;131;148;150",
               "checks": "38;2;181;137;0", "blocked": "38;2;220;50;47"}
     width = max(20, columns - 2)

@@ -13,6 +13,9 @@ def classify(pr, contexts):
         return "draft"
     if pr.get("isDraft") is not False:
         return "unknown"
+    queue = pr.get("mergeQueueEntry")
+    if queue:
+        return "blocked" if queue.get("state") == "UNMERGEABLE" else "queued"
     failed, pending, unknown = False, False, False
     for context in contexts:
         if context.get("isRequired") is False:
@@ -31,17 +34,19 @@ def classify(pr, contexts):
                 pending |= status in {"QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED"}
                 unknown |= status not in {"QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED"}
             else:
-                failed |= conclusion in {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+                failed |= conclusion in {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
                 unknown |= conclusion not in {"SUCCESS", "NEUTRAL", "SKIPPED", "FAILURE", "TIMED_OUT",
-                                              "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+                                              "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
         else:
             unknown = True
-    if pr.get("mergeable") == "CONFLICTING" or failed:
+    if pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "BEHIND" or failed:
         return "blocked"
     if pending:
         return "checks"
     if pr.get("reviewDecision") in {"REVIEW_REQUIRED", "CHANGES_REQUESTED"}:
         return "review"
+    if pr.get("mergeStateStatus") == "BLOCKED":
+        return "blocked"
     if (not unknown and pr.get("reviewDecision") in {None, "APPROVED"}
             and pr.get("mergeable") == "MERGEABLE"
             and pr.get("mergeStateStatus") in {"CLEAN", "HAS_HOOKS", "UNSTABLE"}):
@@ -61,7 +66,7 @@ def fetch_statuses(prs, deadline):
             fields.append(
                 f"p{index}: repository(owner:{json.dumps(owner)},name:{json.dumps(repo)}) "
                 f"{{ pullRequest(number:{pr['number']}) {{ state isDraft mergeable mergeStateStatus "
-                f"reviewDecision headRefOid commits(last:1) {{ nodes {{ commit {{ statusCheckRollup "
+                f"reviewDecision mergeQueueEntry {{ state }} headRefOid commits(last:1) {{ nodes {{ commit {{ statusCheckRollup "
                 f"{{ contexts(first:100{after}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ __typename "
                 f"... on CheckRun {{ status conclusion isRequired(pullRequestNumber:{pr['number']}) }} "
                 f"... on StatusContext {{ state isRequired(pullRequestNumber:{pr['number']}) }} "

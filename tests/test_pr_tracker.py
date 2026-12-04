@@ -474,6 +474,11 @@ class RefreshTests(unittest.TestCase):
 
 
 class PickerTests(unittest.TestCase):
+    def test_queued_pr_uses_green_in_the_picker(self):
+        lines = pr_tracker.picker_box(1, {"repo": "acme/app", "number": 7, "status": "queued"}, 60, True)
+        self.assertTrue(all(line.startswith("\033[38;2;133;153;0m") for line in lines))
+        self.assertIn("Status: queued", lines[-2])
+
     def test_box_separates_fields_and_colors_by_status(self):
         pr = {"repo": "acme/app", "number": 7, "title": "Fix issue", "status": "checks"}
         lines = pr_tracker.picker_box(1, pr, 60, True)
