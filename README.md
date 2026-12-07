@@ -1,6 +1,10 @@
 # Copilot PR tracker
 
-Show pull requests created by a Copilot CLI session in the Herdr TUI Agents sidebar. Stacks are listed base to tip, and merged or closed PRs drop out automatically.
+![Illustrative Herdr sidebar showing fictional pull requests and their statuses](images/agents-pane.png)
+
+Show pull requests created by a Copilot CLI session in the Herdr TUI Agents sidebar.
+
+Stacks are listed base to tip, and merged or closed PRs drop out automatically.
 
 ## Requirements
 
@@ -12,7 +16,7 @@ Tested with Herdr TUI 0.9.5 and Copilot CLI 1.0.118. Install the plugin and depe
 
 ## Install
 
-The repository is private: grant users access before they install it, or make it public. After the repository has been committed and pushed, install with:
+The repository is private; users need access to install it:
 
 ```sh
 copilot plugin install brrygrdn/copilot-pr-tracker
@@ -20,7 +24,7 @@ copilot plugin install brrygrdn/copilot-pr-tracker
 
 To try a local checkout without installing it, start Copilot with `copilot --plugin-dir /path/to/copilot-pr-tracker`.
 
-Set up the worker below before starting or resuming Copilot sessions. If you used the earlier global prototype, move `~/.copilot/hooks/herdr-prs.json` out of the hooks directory before enabling the plugin. The plugin reuses saved session data.
+Set up the worker below before starting or resuming Copilot sessions.
 
 ## Slash commands
 
@@ -68,6 +72,22 @@ description = "Choose a tracked PR"
 ```
 
 Run `herdr server reload-config` or restart Herdr to apply the configuration. The tracker reserves pane metadata tokens `pr1` through `pr8`.
+
+### PR statuses
+
+Rows show their status as well as a colour:
+
+| Status | Colour | Meaning |
+| --- | --- | --- |
+| `review` | Blue | Needs review or changes requested |
+| `ready` | Green | Ready to merge |
+| `merging` | Green | In the merge queue |
+| `draft` | Grey | Draft PR |
+| `checks` | Yellow | Required checks pending |
+| `blocked` | Red | Conflicts, an out-of-date branch (`BEHIND`), failing or stale required checks, an unmergeable queue entry, or another merge restriction (`BLOCKED`) not explained by pending checks or reviews |
+| `unknown` | Grey | Status unavailable or not yet classified |
+
+Draft takes precedence over other states. Queue membership takes precedence over ordinary checks and mergeability fields; an `UNMERGEABLE` queue entry is shown as blocked. Optional checks do not affect the colour.
 
 ## Worker setup
 
@@ -124,23 +144,11 @@ WantedBy=default.target
 
 Run `systemctl --user daemon-reload` and `systemctl --user enable --now copilot-pr-tracker.service`. Ensure `gh` credentials are available to the service.
 
-**Migrating from the old updater:** stop and remove its LaunchAgent or cron entry before starting the worker. Restart or resume each Copilot session once so the worker learns its pane. The existing session PR files are retained. The old `pr_status.py` scheduler entry no longer polls; update the service path when installing a new plugin version.
+Restart or resume each Copilot session so the worker learns its pane.
 
 Only one worker can run at a time. It checks the first eight saved PRs per tracked pane. If a displayed PR closes or merges, it reconciles the stack and checks the newly visible PRs.
 
-Rows show their status as well as a colour:
-
-| Status | Colour | Meaning |
-| --- | --- | --- |
-| `review` | Blue | Needs review or changes requested |
-| `ready` | Green | Ready to merge |
-| `merging` | Green | In the merge queue |
-| `draft` | Grey | Draft PR |
-| `checks` | Yellow | Required checks pending |
-| `blocked` | Red | Conflicts, an out-of-date branch (`BEHIND`), failing or stale required checks, an unmergeable queue entry, or another merge restriction (`BLOCKED`) not explained by pending checks or reviews |
-| `unknown` | Grey | Status unavailable or not yet classified |
-
-Draft takes precedence over other states. Queue membership takes precedence over ordinary checks and mergeability fields; an `UNMERGEABLE` queue entry is shown as blocked. Optional checks do not affect the colour. Session start/resume and newly captured PRs trigger an immediate status refresh, and failed GitHub status requests are retried once.
+Session start/resume and newly captured PRs trigger an immediate status refresh, and failed GitHub status requests are retried once.
 
 Colours reflect the most recent successful poll, not live data. If both attempts fail, the worker log includes the GitHub CLI error and affected rows become unknown; if the worker stops, the last status can become stale. The manual refresh and add commands also update visible PR statuses.
 
@@ -161,13 +169,13 @@ On session start or resume, after a new PR is recorded, and when a manual refres
 
 Reconciliation is all-or-nothing. If a required lookup fails, times out or returns unexpected data, the saved membership is retained and the next refresh tries again. A newly created PR is saved before any network call. If a capture changes the list or a start event replaces the pane's mapping during a refresh, the stale result is discarded. The worker also checks the terminal before reporting. Herdr does not offer an atomic occupant check and metadata update, so a pane change between that check and the write can briefly show stale rows; the next start event corrects them.
 
-Each PR list is stored in `${COPILOT_HOME:-$HOME/.copilot}/session-state/<session-id>/files/copilot-pr-tracker.json`, so deleting the local Copilot session also removes its list. On startup, the worker moves old PR lists into existing session directories. Old lists whose sessions no longer exist, or conflict with an existing session list, remain in the old location to avoid losing data. A queued event for a missing session is retried rather than recreating the session directory.
+Each PR list is stored in `${COPILOT_HOME:-$HOME/.copilot}/session-state/<session-id>/files/copilot-pr-tracker.json`, so deleting the local Copilot session also removes its list. A queued event for a missing session is retried rather than recreating the session directory.
 
 Pane mappings, locks and queued events remain in `${XDG_STATE_HOME:-$HOME/.local/state}/herdr-copilot-prs`. Queued PR events can include repository names and PR numbers. The plugin restricts its state directory to `0700` and PR files and worker socket to `0600`.
 
 ## Limits
 
-Tracking is best-effort, not a complete PR audit. PRs created in a browser, via `gh api`, on GitHub Enterprise, in background commands whose output appears later, or through unrecognized shell wrappers are not captured. PRs created before the plugin was enabled are not discovered unless already saved by the prototype. Use the add command for missed github.com PRs.
+Tracking is best-effort, not a complete PR audit. PRs created in a browser, via `gh api`, on GitHub Enterprise, in background commands whose output appears later, or through unrecognized shell wrappers are not captured. PRs created before the plugin was enabled are not discovered automatically. Use the add command for missed github.com PRs.
 
 Stack membership and titles are refreshed on the usual triggers and during periodic polls. Stacks that are not registered as GitHub native stacks are not expanded. A saved PR that has been deleted or become inaccessible blocks reconciliation for that session until it is removed from the state file.
 
