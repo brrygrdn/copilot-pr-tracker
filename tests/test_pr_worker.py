@@ -20,9 +20,11 @@ class OwnershipTests(unittest.TestCase):
     def setUp(self):
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
-        env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": state.name})
+        env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": state.name, "COPILOT_HOME": state.name})
         env.start()
         self.addCleanup(env.stop)
+        for session in ("session-1", "old-session", "new-session", "same-session"):
+            (Path(state.name) / "session-state" / session).mkdir(parents=True)
         self.reports = []
         self.pane = mock.patch.object(
             pr_worker, "pane_info",
@@ -309,12 +311,15 @@ else:
             opener.write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "$FAKE_OPEN_LOG"\n')
             opener.chmod(0o700)
             scripts = Path(pr_tracker.__file__).parent
-            env = dict(os.environ, XDG_STATE_HOME=temporary, HERDR_ENV="1", HERDR_PANE_ID="w1:p1",
+            env = dict(os.environ, XDG_STATE_HOME=temporary, COPILOT_HOME=temporary,
+                       HERDR_ENV="1", HERDR_PANE_ID="w1:p1",
                        HERDR_ACTIVE_PANE_ID="w1:p1", HERDR_SOCKET_PATH="/tmp/fake.sock",
                        HERDR_BIN_PATH=str(herdr), COPILOT_AGENT_SESSION_ID="session-1",
                        FAKE_LOG=str(root / "reports"), FAKE_OPEN_LOG=str(root / "opened"),
                        FAKE_GH_FAIL=str(root / "gh-fail"),
                        PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
+            for session in ("session-1", "offline"):
+                (root / "session-state" / session).mkdir(parents=True)
             worker = None
 
             def start_worker():

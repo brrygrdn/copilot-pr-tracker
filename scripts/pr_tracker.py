@@ -144,10 +144,16 @@ def store_dir():
     return (Path(state) if state else Path.home() / ".local" / "state") / "herdr-copilot-prs"
 
 
-@contextmanager
-def locked_store(session):
+def session_dir(session):
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
         raise ValueError("invalid session ID")
+    home = os.environ.get("COPILOT_HOME")
+    return (Path(home) if home else Path.home() / ".copilot") / "session-state" / session
+
+
+@contextmanager
+def locked_store(session, migrate=True):
+    session_path = session_dir(session)
     directory = store_dir()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory.chmod(0o700)
@@ -155,7 +161,21 @@ def locked_store(session):
     with os.fdopen(fd, "r+") as lock:
         os.fchmod(lock.fileno(), 0o600)
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        yield directory / f"{session}.json"
+        if not session_path.is_dir():
+            raise FileNotFoundError(f"Copilot session {session} does not exist")
+        files = session_path / "files"
+        path = files / "copilot-pr-tracker.json"
+        legacy = directory / f"{session}.json"
+        if migrate:
+            files.mkdir(mode=0o700, exist_ok=True)
+            if legacy.exists():
+                if not path.exists():
+                    save_prs(path, load_prs(legacy))
+                if load_prs(path) == load_prs(legacy):
+                    legacy.unlink()
+        elif not path.exists() and legacy.exists():
+            path = legacy
+        yield path
 
 
 def load_prs(path):
@@ -541,7 +561,7 @@ def main(argv=None):
             for error in result.get("errors", []):
                 print(f"copilot-pr-tracker: {error}", file=sys.stderr)
         else:
-            with locked_store(session) as path:
+            with locked_store(session, migrate=False) as path:
                 result["prs"] = load_prs(path)
         print(json.dumps(result, indent=2))
         return 0 if result.get("refreshed", True) and result.get("statusRefreshed", True) else 1

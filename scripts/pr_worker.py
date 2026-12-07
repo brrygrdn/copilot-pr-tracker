@@ -41,6 +41,17 @@ class Tracker:
             raise ValueError("invalid pane bindings")
         self.bindings = {(item["socket"], item["pane"]): item for item in bindings}
         self.unavailable = set(self.bindings)
+        for legacy in self.directory.parent.glob("*.json"):
+            if not pr_tracker.SESSION_ID.fullmatch(legacy.stem):
+                continue
+            try:
+                with pr_tracker.locked_store(legacy.stem):
+                    pass
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as error:
+                print(f"copilot-pr-tracker: could not migrate session {legacy.stem}: "
+                      f"{pr_status.error_detail(error)}", file=sys.stderr)
 
     def close(self):
         self.executor.shutdown(wait=True)
@@ -157,7 +168,10 @@ class Tracker:
         with self.lock:
             session_lock = self.refresh_locks.setdefault(session, threading.Lock())
         with session_lock:
-            return self.refresh_once(socket, pane, session)
+            try:
+                return self.refresh_once(socket, pane, session)
+            except FileNotFoundError:
+                return False, False, ["Copilot session files are unavailable"]
 
     def refresh_once(self, socket, pane, session):
         with self.lock:

@@ -118,6 +118,7 @@ class PersistenceTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.env = mock.patch.dict(os.environ, {
             "XDG_STATE_HOME": self.temporary.name,
+            "COPILOT_HOME": self.temporary.name,
             "HERDR_ENV": "1",
             "HERDR_PANE_ID": "w1:p1",
             "HERDR_SOCKET_PATH": "/tmp/herdr.sock",
@@ -125,6 +126,7 @@ class PersistenceTests(unittest.TestCase):
         })
         self.env.start()
         self.addCleanup(self.env.stop)
+        (Path(self.temporary.name) / "session-state" / "session-1").mkdir(parents=True)
         self.run_patch = mock.patch.object(pr_tracker.subprocess, "run")
         self.command = self.run_patch.start()
         self.addCleanup(self.run_patch.stop)
@@ -146,7 +148,9 @@ class PersistenceTests(unittest.TestCase):
 
     def write_state(self, *numbers):
         self.directory.mkdir(exist_ok=True)
-        path = self.directory / "session-1.json"
+        files = Path(self.temporary.name) / "session-state" / "session-1" / "files"
+        files.mkdir(exist_ok=True)
+        path = files / "copilot-pr-tracker.json"
         path.write_text(json.dumps([
             {"repo": "acme/app", "number": n, "title": "", "base": "", "head": ""} for n in numbers
         ]))
@@ -225,7 +229,8 @@ class PersistenceTests(unittest.TestCase):
             worker.drain()
         finally:
             worker.close()
-        self.assertEqual(json.loads((self.directory / "session-1.json").read_text())[0]["number"], 42)
+        path = Path(self.temporary.name) / "session-state/session-1/files/copilot-pr-tracker.json"
+        self.assertEqual(json.loads(path.read_text())[0]["number"], 42)
 
 
     def test_manual_commands_reject_bad_inputs_without_side_effects(self):
@@ -374,13 +379,15 @@ class PickerTests(unittest.TestCase):
                  "agent_session": {"agent": "copilot", "source": "herdr:copilot",
                                    "kind": "id", "value": "session-1"}}
         with tempfile.TemporaryDirectory() as temporary, \
-             mock.patch.dict(os.environ, {"XDG_STATE_HOME": temporary, "HERDR_ACTIVE_PANE_ID": "w1:p1",
+             mock.patch.dict(os.environ, {"XDG_STATE_HOME": temporary, "COPILOT_HOME": temporary,
+                                         "HERDR_ACTIVE_PANE_ID": "w1:p1",
                                          "HERDR_SOCKET_PATH": "/tmp/herdr.sock"}), \
              mock.patch.object(pr_status, "herdr", return_value={"result": {"pane": agent}}), \
              mock.patch.object(pr_tracker, "worker_request", return_value={"session": "session-1",
                                                                            "generation": "one"}), \
              mock.patch("builtins.input", return_value="9"), \
              mock.patch.object(pr_tracker.subprocess, "run") as run, redirect_stdout(io.StringIO()):
+            (Path(temporary) / "session-state/session-1").mkdir(parents=True)
             with pr_tracker.locked_store("session-1") as path:
                 pr_tracker.save_prs(path, [{"repo": "acme/app", "number": n, "title": f"PR {n}"}
                                            for n in range(1, 10)])
@@ -392,13 +399,15 @@ class PickerTests(unittest.TestCase):
                  "agent_session": {"agent": "copilot", "source": "herdr:copilot",
                                    "kind": "id", "value": "session-1"}}
         with tempfile.TemporaryDirectory() as temporary, \
-             mock.patch.dict(os.environ, {"XDG_STATE_HOME": temporary, "HERDR_ACTIVE_PANE_ID": "w1:p1",
+             mock.patch.dict(os.environ, {"XDG_STATE_HOME": temporary, "COPILOT_HOME": temporary,
+                                         "HERDR_ACTIVE_PANE_ID": "w1:p1",
                                          "HERDR_SOCKET_PATH": "/tmp/herdr.sock"}), \
              mock.patch.object(pr_status, "herdr", return_value={"result": {"pane": agent}}), \
              mock.patch.object(pr_tracker, "worker_request", side_effect=[
                  {"session": "session-1", "generation": "one"}, {"session": "session-2", "generation": "two"}]), \
              mock.patch("builtins.input", return_value="1"), \
              mock.patch.object(pr_tracker.subprocess, "run") as run, redirect_stdout(io.StringIO()):
+            (Path(temporary) / "session-state/session-1").mkdir(parents=True)
             with pr_tracker.locked_store("session-1") as path:
                 pr_tracker.save_prs(path, [{"repo": "acme/app", "number": 1}])
             with self.assertRaises(ValueError):
@@ -414,9 +423,11 @@ class ConcurrentHooksTests(unittest.TestCase):
                 tool = root / name
                 tool.write_text("#!/bin/sh\nexit 0\n" if name == "herdr" else "#!/bin/sh\nexit 1\n")
                 tool.chmod(0o700)
-            env = dict(os.environ, XDG_STATE_HOME=str(root), HERDR_ENV="1", HERDR_PANE_ID="test:pane",
+            env = dict(os.environ, XDG_STATE_HOME=str(root), COPILOT_HOME=str(root),
+                       HERDR_ENV="1", HERDR_PANE_ID="test:pane",
                        HERDR_SOCKET_PATH="/tmp/herdr.sock", HERDR_BIN_PATH=str(root / "herdr"),
                        PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
+            (root / "session-state/concurrent").mkdir(parents=True)
             script = Path(pr_tracker.__file__)
             processes = []
             for number in range(1, 13):
@@ -438,7 +449,7 @@ class ConcurrentHooksTests(unittest.TestCase):
                     worker.drain()
                 finally:
                     worker.close()
-            data = json.loads((root / "herdr-copilot-prs" / "concurrent.json").read_text())
+            data = json.loads((root / "session-state/concurrent/files/copilot-pr-tracker.json").read_text())
             self.assertEqual({pr["number"] for pr in data}, set(range(1, 13)))
 
 

@@ -71,7 +71,7 @@ Run `herdr server reload-config` or restart Herdr to apply the configuration. Th
 
 ## Worker setup
 
-Run one shared worker per user. It processes hook events, owns pane mappings and sidebar writes, and polls statuses every 15 minutes. Captures are queued on disk while it is stopped. The worker and Copilot must use the same `HOME` and `XDG_STATE_HOME` settings.
+Run one shared worker per user. It processes hook events, owns pane mappings and sidebar writes, and polls statuses every 15 minutes. Captures are queued on disk while it is stopped. The worker and Copilot must use the same `HOME`, `COPILOT_HOME`, and `XDG_STATE_HOME` settings.
 
 On macOS, use a user LaunchAgent so `gh` can access credentials in the logged-in user's Keychain. Replace the example paths with absolute paths on your machine, create the log directory, and save this as `~/Library/LaunchAgents/com.example.copilot-pr-tracker.plist`:
 
@@ -161,7 +161,9 @@ On session start or resume, after a new PR is recorded, and when a manual refres
 
 Reconciliation is all-or-nothing. If a required lookup fails, times out or returns unexpected data, the saved membership is retained and the next refresh tries again. A newly created PR is saved before any network call. If a capture changes the list or a start event replaces the pane's mapping during a refresh, the stale result is discarded. The worker also checks the terminal before reporting. Herdr does not offer an atomic occupant check and metadata update, so a pane change between that check and the write can briefly show stale rows; the next start event corrects them.
 
-State is stored in `${XDG_STATE_HOME:-$HOME/.local/state}/herdr-copilot-prs` and includes repository names, PR numbers, titles, branch names, cached statuses, pane mappings and queued events. The plugin restricts its state directory to `0700` and files and worker socket to `0600`. Existing prototype files gain these protections as sessions are loaded.
+Each PR list is stored in `${COPILOT_HOME:-$HOME/.copilot}/session-state/<session-id>/files/copilot-pr-tracker.json`, so deleting the local Copilot session also removes its list. On startup, the worker moves old PR lists into existing session directories. Old lists whose sessions no longer exist, or conflict with an existing session list, remain in the old location to avoid losing data. A queued event for a missing session is retried rather than recreating the session directory.
+
+Pane mappings, locks and queued events remain in `${XDG_STATE_HOME:-$HOME/.local/state}/herdr-copilot-prs`. Queued PR events can include repository names and PR numbers. The plugin restricts its state directory to `0700` and PR files and worker socket to `0600`.
 
 ## Limits
 
