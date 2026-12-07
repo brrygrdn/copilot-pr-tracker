@@ -49,6 +49,25 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(self.worker.lookup("/tmp/herdr.sock", "w1:p1")["session"], "new-session")
         self.assertEqual(self.reports[-1][0], [])
 
+    def test_start_and_resume_keep_cached_status_until_refresh(self):
+        event = self.event("session-1", 100)
+        cached = {"repo": "a/b", "number": 1, "status": "ready"}
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, [cached])
+        with mock.patch.object(self.worker, "schedule") as schedule:
+            self.worker.start(event)
+            self.worker.start(self.event("session-1", 200))
+        self.assertEqual([report[0] for report in self.reports], [[cached], [cached]])
+        self.assertEqual(schedule.call_count, 2)
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual(pr_tracker.load_prs(path), [cached])
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: prs), \
+             mock.patch.object(pr_status, "fetch_statuses", return_value={("a/b", 1): "checks"}):
+            self.assertEqual(self.worker.refresh(event["socket"], event["pane"], event["session"]), (True, True, []))
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual(pr_tracker.load_prs(path)[0]["status"], "checks")
+        self.assertEqual(self.reports[-1][0][0]["status"], "checks")
+
     def test_late_result_cannot_overwrite_replacement(self):
         entered, release = threading.Event(), threading.Event()
         with pr_tracker.locked_store("old-session") as path:

@@ -99,9 +99,6 @@ class Tracker:
                        "terminal": terminal, "generation": uuid.uuid4().hex}
             with pr_tracker.locked_store(session) as path:
                 prs = pr_tracker.load_prs(path)
-                for pr in prs:
-                    pr.pop("status", None)
-                pr_tracker.save_prs(path, prs)
             self.bindings[(socket, pane)] = binding
             try:
                 self.persist()
