@@ -326,7 +326,7 @@ else:
                                           "base": "main", "head": "branch"}]))
             scripts = Path(pr_status.__file__).parent
             subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), "session-start"], env=env,
-                           input=json.dumps({"sessionId": "session-1", "source": "resume"}),
+                           input=json.dumps({"sessionId": "session-1", "source": "resume", "timestamp": 1000}),
                            text=True, check=True, capture_output=True)
             self.assertEqual(json.loads(identity.read_text())["agent_session"]["value"], "session-1")
             self.assertEqual(json.loads(state.read_text())[0]["status"], "draft")
@@ -341,7 +341,8 @@ else:
                                      text=True, check=True, capture_output=True)
             self.assertTrue(json.loads(refresh.stdout)["statusRefreshed"])
             subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), "session-end"], env=env,
-                           input=json.dumps({"sessionId": "session-1"}), text=True, check=True, capture_output=True)
+                           input=json.dumps({"sessionId": "session-1", "timestamp": 2000}),
+                           text=True, check=True, capture_output=True)
             after_end = (root / "reports").read_text()
             subprocess.run([sys.executable, str(scripts / "pr_status.py")], env=env, check=True, capture_output=True)
             self.assertEqual((root / "reports").read_text(), after_end)

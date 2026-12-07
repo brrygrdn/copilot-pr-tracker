@@ -112,8 +112,11 @@ class PersistenceTests(unittest.TestCase):
         self.addCleanup(self.env.stop)
         self.run_patch = mock.patch.object(pr_tracker.subprocess, "run")
         self.command = self.run_patch.start()
-        self.agent = {"agent": "copilot", "agent_session": None}
+        self.agent = {"agent": "copilot", "agent_session": {
+            "agent": "copilot", "source": "herdr:copilot", "kind": "id", "value": "session-1"}}
         self.hook_sequence = 0
+        self.metadata_sequence = 0
+        self.rows = []
         self.command.side_effect = self.fake_herdr
         self.addCleanup(self.run_patch.stop)
         self.refresh_patch = mock.patch.object(pr_tracker, "refresh_details", return_value={})
@@ -141,6 +144,11 @@ class PersistenceTests(unittest.TestCase):
                     if current is None or current["value"] == session:
                         self.agent["agent_session"] = {
                             "agent": "copilot", "source": "herdr:copilot", "kind": "id", "value": session}
+        elif operation == "report-metadata":
+            sequence = int(command[command.index("--seq") + 1])
+            if sequence > self.metadata_sequence:
+                self.metadata_sequence = sequence
+                self.rows = [command[index + 1] for index, value in enumerate(command) if value == "--token"]
         result = {"result": {"pane": self.agent}} if operation == "get" else {"result": {}}
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(result), stderr="")
 
@@ -196,6 +204,45 @@ class PersistenceTests(unittest.TestCase):
         operations = [call.args[0][2] for call in self.command.call_args_list]
         self.assertIn("get", operations)
         self.assertNotIn("release-agent", operations)
+
+    def test_identity_repair_cannot_replace_a_newer_startup(self):
+        self.agent["agent_session"]["value"] = "stale-session"
+        replaced = False
+
+        def resume_during_readback(command, **kwargs):
+            nonlocal replaced
+            if command[2] == "get" and not replaced:
+                replaced = True
+                pr_tracker.handle_event("session-start", {"sessionId": "new-session", "timestamp": 2000})
+            return self.fake_herdr(command, **kwargs)
+
+        self.command.side_effect = resume_during_readback
+        with mock.patch("sys.stderr"):
+            pr_tracker.handle_event("session-start", {"sessionId": "session-1", "timestamp": 1000})
+        self.assertTrue(replaced)
+        self.assertEqual(self.agent["agent_session"]["value"], "new-session")
+        self.assertEqual(self.rows, [])
+
+    def test_older_startup_cannot_reset_a_new_activation(self):
+        path = self.write_state(42)
+        self.refresh.return_value = self.details({42: "OPEN"})
+        report_session = pr_tracker.report_session
+        resumed = False
+
+        def resume_before_refresh(*args, **kwargs):
+            nonlocal resumed
+            if not resumed:
+                resumed = True
+                pr_tracker.handle_event("session-start", {"sessionId": "session-1", "timestamp": 2000})
+                with pr_tracker.locked_store("session-1"):
+                    prs = pr_tracker.load_prs(path)
+                    prs[0]["status"] = "ready"
+                    pr_tracker.save_prs(path, prs)
+            return report_session(*args, **kwargs)
+
+        with mock.patch.object(pr_tracker, "report_session", side_effect=resume_before_refresh):
+            pr_tracker.handle_event("session-start", {"sessionId": "session-1", "timestamp": 1000})
+        self.assertEqual(pr_tracker.load_prs(path)[0].get("status"), "ready")
 
     def test_identity_readback_failure_warns_without_releasing_another_agent(self):
         self.agent = {"agent": "codex", "agent_session": {
@@ -259,14 +306,14 @@ class PersistenceTests(unittest.TestCase):
     def test_session_end_clears_pane_but_preserves_prs_for_resume(self):
         path = self.write_state(42)
         self.refresh.return_value = self.details({42: "OPEN"})
-        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1", "timestamp": 1000})
         reports = [call.args[0] for call in self.command.call_args_list if call.args[0][2] == "report-metadata"]
         self.assertIn("pr1=[unknown] acme/app#42", reports[0])
         saved = path.read_text()
         self.refresh.reset_mock()
         self.stacks.reset_mock()
 
-        pr_tracker.handle_event("session-end", {"sessionId": "session-1"})
+        pr_tracker.handle_event("session-end", {"sessionId": "session-1", "timestamp": 2000})
 
         command = self.command.call_args.args[0]
         self.assertEqual(command.count("--clear-token"), 8)
@@ -300,7 +347,7 @@ class PersistenceTests(unittest.TestCase):
                 self.assertEqual(path.read_text(), saved)
 
     def test_session_end_sequence_precedes_identity_check(self):
-        pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1", "timestamp": 1000})
         checked_at = []
 
         def pane_get(command, **kwargs):
@@ -310,9 +357,92 @@ class PersistenceTests(unittest.TestCase):
 
         self.command.side_effect = pane_get
         with mock.patch.object(pr_tracker, "report") as report:
-            pr_tracker.handle_event("session-end", {"sessionId": "session-1"})
+            pr_tracker.handle_event("session-end", {"sessionId": "session-1", "timestamp": 2000})
         report.assert_called_once()
         self.assertLess(report.call_args.kwargs["sequence"], checked_at[0])
+
+    def test_old_or_unordered_end_cannot_clear_a_resumed_session(self):
+        path = self.write_state(42)
+        self.refresh.return_value = self.details({42: "OPEN"})
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1", "timestamp": 1000})
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1", "timestamp": 2000})
+        active = pr_tracker.active_session(path)
+        saved = path.read_text()
+        self.command.reset_mock()
+        for timestamp in (None, 1500, 2000, True, "3000"):
+            with self.subTest(timestamp=timestamp):
+                pr_tracker.handle_event("session-end", {"sessionId": "session-1", "timestamp": timestamp})
+                self.assertEqual(pr_tracker.active_session(path), active)
+                self.assertEqual(path.read_text(), saved)
+                self.command.assert_not_called()
+
+    def test_out_of_order_start_cannot_replace_a_resumed_activation(self):
+        path = self.write_state(42)
+        self.refresh.return_value = self.details({42: "OPEN"})
+        pr_tracker.handle_event("session-start", {"sessionId": "session-1", "timestamp": 2000})
+        active = pr_tracker.active_session(path)
+        self.command.reset_mock()
+        for timestamp in (1000, 2000):
+            with self.subTest(timestamp=timestamp):
+                pr_tracker.handle_event("session-start", {"sessionId": "session-1", "timestamp": timestamp})
+                self.assertEqual(pr_tracker.active_session(path), active)
+                self.command.assert_not_called()
+
+    def test_obsolete_capture_is_saved_without_overwriting_current_rows(self):
+        pr_tracker.handle_event("session-start", {"sessionId": "new-session", "timestamp": 2000})
+        self.refresh.return_value = self.details({42: "OPEN"})
+        event = shell_event("gh pr create", "https://github.com/acme/app/pull/42")
+        event["sessionId"] = "session-1"
+        with mock.patch("sys.stderr"):
+            pr_tracker.handle_event("post-tool", event)
+        saved = pr_tracker.load_prs(self.directory / "session-1.json")
+        self.assertEqual([pr["number"] for pr in saved], [42])
+        self.assertEqual(self.rows, [])
+
+    def test_recycled_pane_cannot_receive_an_old_reconciliation(self):
+        for stale_readback in (False, True):
+            with self.subTest(stale_readback=stale_readback):
+                path = self.write_state(42)
+                self.agent["agent_session"]["value"] = "session-1"
+                with pr_tracker.locked_store("session-1"):
+                    pr_tracker.mark_session(path)
+                original_pane = json.dumps({"result": {"pane": self.agent}})
+
+                def replace_during_refresh(prs, deadline):
+                    pr_tracker.handle_event("session-start", {
+                        "sessionId": "new-session", "timestamp": 2000 + int(stale_readback)})
+                    if stale_readback:
+                        def stale_get(command, **kwargs):
+                            if command[2] == "get":
+                                return subprocess.CompletedProcess(command, 0, stdout=original_pane, stderr="")
+                            return self.fake_herdr(command, **kwargs)
+                        self.command.side_effect = stale_get
+                    return [dict(prs[0], title="Late old-session result")]
+
+                with mock.patch.object(pr_tracker, "reconcile", side_effect=replace_during_refresh), \
+                     mock.patch("sys.stderr"):
+                    pr_tracker.update_session("session-1")
+                self.command.side_effect = self.fake_herdr
+                self.assertEqual(self.agent["agent_session"]["value"], "new-session")
+                self.assertEqual(self.rows, [])
+                self.assertEqual(pr_tracker.load_prs(path)[0]["title"], "Late old-session result")
+
+    def test_resumed_activation_discards_an_old_reconciliation(self):
+        path = self.write_state(42)
+        with pr_tracker.locked_store("session-1"):
+            pr_tracker.mark_session(path)
+        saved = path.read_text()
+
+        def resume_during_refresh(prs, deadline):
+            with pr_tracker.locked_store("session-1"):
+                pr_tracker.mark_session(path)
+            return [dict(prs[0], title="Late old-activation result")]
+
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=resume_during_refresh), \
+             mock.patch("sys.stderr"):
+            self.assertFalse(pr_tracker.update_session("session-1"))
+        self.assertEqual(path.read_text(), saved)
+        self.assertNotIn("Late old-activation result", "".join(self.rows))
 
     def test_records_and_deduplicates_without_herdr_expiry(self):
         event = shell_event("gh pr create", "https://github.com/acme/app/pull/42")
