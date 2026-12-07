@@ -156,7 +156,7 @@ Colours reflect the most recent successful poll, not live data. If both attempts
 
 The plugin queues session lifecycle events and successful `gh pr create` or GitHub MCP `create_pull_request` results. The worker saves github.com PR URLs per Copilot session and reports up to eight rows without a metadata expiry. Extra PRs remain saved even when they do not fit in the sidebar.
 
-The worker uses session-start events as its pane-to-session mapping, rather than Herdr's session ID, and retains that mapping across worker restarts. It does not change Herdr's agent identity; Herdr itself may still show or resume a stale identity. Cached statuses reset to `unknown` on start/resume until a fresh lookup succeeds.
+The worker uses session-start events as its pane-to-session mapping, rather than Herdr's session ID, and retains that mapping across worker restarts. It does not change Herdr's agent identity; Herdr itself may still show or resume a stale identity. On start/resume, the last saved statuses are shown until the refresh completes.
 
 An end event cannot distinguish an old activation from a newer resume of the same session. The worker therefore clears rows only after Herdr detects that Copilot has exited the pane; a subsequent session start replaces the mapping. If an inner Copilot session ends while another remains in the same pane, the previous session's rows return when it next starts or resumes.
 
