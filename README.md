@@ -20,7 +20,7 @@ copilot plugin install brrygrdn/copilot-pr-tracker
 
 To try a local checkout without installing it, start Copilot with `copilot --plugin-dir /path/to/copilot-pr-tracker`.
 
-If you used the earlier global prototype, move `~/.copilot/hooks/herdr-prs.json` out of the hooks directory before enabling the plugin. The plugin reuses its saved session data; the old Python script and state files do not need to be removed. Restart or resume Copilot sessions to load the plugin and restore their PR rows.
+Set up the worker below before starting or resuming Copilot sessions. If you used the earlier global prototype, move `~/.copilot/hooks/herdr-prs.json` out of the hooks directory before enabling the plugin. The plugin reuses saved session data.
 
 ## Slash commands
 
@@ -32,7 +32,7 @@ These commands act on the current Copilot session, identified by `COPILOT_AGENT_
 | `/copilot-pr-tracker:add https://github.com/owner/repo/pull/123` | Save a PR manually, then refresh it and discover its native stack. Duplicates are ignored; merged/closed PRs are removed during reconciliation. |
 | `/copilot-pr-tracker:list` | Show every saved PR, including full titles and branches, without contacting GitHub. Not limited to the eight sidebar rows. |
 
-Refresh and add require a Herdr pane. If GitHub cannot be reached, an added PR remains saved, but the command reports that its refresh failed. Listing reads the saved data as-is; run refresh first if you need current GitHub data.
+Refresh and add require a Herdr pane and a running worker. If the worker is stopped, add reports failure but queues the PR for when it restarts. If GitHub cannot be reached, an added PR remains saved, but the command reports that its refresh failed. Listing reads the saved data as-is; run refresh first if you need current GitHub data.
 
 ## Herdr setup
 
@@ -69,9 +69,11 @@ description = "Choose a tracked PR"
 
 Run `herdr server reload-config` or restart Herdr to apply the configuration. The tracker reserves pane metadata tokens `pr1` through `pr8`.
 
-## Periodic status updates
+## Worker setup
 
-Run one shared updater every 15 minutes. On macOS, use a user LaunchAgent so `gh` can access credentials in the logged-in user's Keychain. Replace the example paths with absolute paths on your machine, create the log directory, and save this as `~/Library/LaunchAgents/com.example.copilot-pr-tracker.plist`:
+Run one shared worker per user. It processes hook events, owns pane mappings and sidebar writes, and polls statuses every 15 minutes. Captures are queued on disk while it is stopped. The worker and Copilot must use the same `HOME` and `XDG_STATE_HOME` settings.
+
+On macOS, use a user LaunchAgent so `gh` can access credentials in the logged-in user's Keychain. Replace the example paths with absolute paths on your machine, create the log directory, and save this as `~/Library/LaunchAgents/com.example.copilot-pr-tracker.plist`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -82,17 +84,17 @@ Run one shared updater every 15 minutes. On macOS, use a user LaunchAgent so `gh
   <key>ProgramArguments</key>
   <array>
     <string>/opt/homebrew/bin/python3</string>
-    <string>/absolute/path/to/installed-plugin/scripts/pr_status.py</string>
+    <string>/absolute/path/to/installed-plugin/scripts/pr_worker.py</string>
   </array>
-  <key>StartInterval</key><integer>900</integer>
   <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     <key>GH_PROMPT_DISABLED</key><string>1</string>
   </dict>
   <key>StandardOutPath</key><string>/dev/null</string>
-  <key>StandardErrorPath</key><string>/absolute/path/to/herdr-copilot-prs/poll.log</string>
+  <key>StandardErrorPath</key><string>/absolute/path/to/herdr-copilot-prs/worker.log</string>
 </dict>
 </plist>
 ```
@@ -104,16 +106,27 @@ mkdir -p "$HOME/.local/state/herdr-copilot-prs"
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.example.copilot-pr-tracker.plist"
 ```
 
-To remove it, run `launchctl bootout "gui/$(id -u)/com.example.copilot-pr-tracker"` and delete the plist. If you prefer cron, use this on Linux and make sure the scheduled user's `gh` credentials are available to non-interactive jobs:
+To remove it, run `launchctl bootout "gui/$(id -u)/com.example.copilot-pr-tracker"` and delete the plist. On Linux, a user systemd service can supervise the worker; replace the paths and save this as `~/.config/systemd/user/copilot-pr-tracker.service`:
 
-```cron
-PATH=/usr/local/bin:/usr/bin:/bin
-*/15 * * * * python3 "/absolute/path/to/installed-plugin/scripts/pr_status.py" 2>> "$HOME/.local/state/herdr-copilot-prs/poll.log"
+```ini
+[Unit]
+Description=Copilot PR tracker
+
+[Service]
+ExecStart=/usr/bin/python3 /absolute/path/to/installed-plugin/scripts/pr_worker.py
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=GH_PROMPT_DISABLED=1
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
 ```
 
-Use only one scheduler for a given installation; running both can cause overlapping polls. The updater also skips a run if another one is already active.
+Run `systemctl --user daemon-reload` and `systemctl --user enable --now copilot-pr-tracker.service`. Ensure `gh` credentials are available to the service.
 
-The updater reads active local Herdr sessions, checks the first eight saved PRs per Copilot session, and updates their rows. A session must start or resume with this plugin version before it can be polled. It skips overlapping runs and panes whose session identity changed. If a displayed PR closes or merges, it reconciles the stack and checks the newly visible PRs.
+**Migrating from the old updater:** stop and remove its LaunchAgent or cron entry before starting the worker. Restart or resume each Copilot session once so the worker learns its pane. The existing session PR files are retained. The old `pr_status.py` scheduler entry no longer polls; update the service path when installing a new plugin version.
+
+Only one worker can run at a time. It checks the first eight saved PRs per tracked pane. If a displayed PR closes or merges, it reconciles the stack and checks the newly visible PRs.
 
 Rows show their status as well as a colour:
 
@@ -129,15 +142,15 @@ Rows show their status as well as a colour:
 
 Draft takes precedence over other states. Queue membership takes precedence over ordinary checks and mergeability fields; an `UNMERGEABLE` queue entry is shown as blocked. Optional checks do not affect the colour. Session start/resume and newly captured PRs trigger an immediate status refresh, and failed GitHub status requests are retried once.
 
-Colours reflect the most recent successful poll, not live data. If both attempts fail, the poll log includes the GitHub CLI error and affected rows become unknown; if the scheduler stops, the last status can become stale. The manual refresh and add commands also update visible PR statuses.
+Colours reflect the most recent successful poll, not live data. If both attempts fail, the worker log includes the GitHub CLI error and affected rows become unknown; if the worker stops, the last status can become stale. The manual refresh and add commands also update visible PR statuses.
 
 ## How it works
 
-The plugin records successful `gh pr create` shell calls and GitHub MCP `create_pull_request` calls made by Copilot inside Herdr. It saves the resulting github.com PR URLs per Copilot session and reports up to eight rows without a metadata expiry. Extra PRs remain saved even when they do not fit in the sidebar.
+The plugin queues session lifecycle events and successful `gh pr create` or GitHub MCP `create_pull_request` results. The worker saves github.com PR URLs per Copilot session and reports up to eight rows without a metadata expiry. Extra PRs remain saved even when they do not fit in the sidebar.
 
-When a session ends, its sidebar rows are cleared only if its active marker matches the pane, Herdr still identifies it as the current session, and the end event is newer than its latest start. Older or missing lifecycle timestamps cannot clear a resumed session's rows, even when it uses the same session ID. The saved PR list is kept and restored when that session resumes. A forced termination cannot run the cleanup hook; any leftover rows are cleared when the next session's startup hook runs.
+The worker uses session-start events as its pane-to-session mapping, rather than Herdr's session ID, and retains that mapping across worker restarts. It does not change Herdr's agent identity; Herdr itself may still show or resume a stale identity. Cached statuses reset to `unknown` on start/resume until a fresh lookup succeeds.
 
-On session start or resume, the plugin reports the hook's session ID to Herdr and reads it back to verify acceptance. If Herdr retains an older Copilot ID, the plugin releases that registration and reports the current ID again without stopping Copilot; Herdr metadata may reset briefly. It never releases another agent's registration. Repair sequence numbers are reserved before network work, so an older repair cannot override a newer startup. Identity-reporting failures emit a warning without stopping PR refresh; row reporting and status polling still refuse to update a mismatched pane. Cached statuses reset to `unknown` on start/resume until a fresh status lookup succeeds.
+An end event cannot distinguish an old activation from a newer resume of the same session. The worker therefore clears rows only after Herdr detects that Copilot has exited the pane; a subsequent session start replaces the mapping. If an inner Copilot session ends while another remains in the same pane, the previous session's rows return when it next starts or resumes.
 
 On session start or resume, after a new PR is recorded, and when a manual refresh or add is requested, it reconciles the saved list with GitHub using `gh`:
 
@@ -146,15 +159,15 @@ On session start or resume, after a new PR is recorded, and when a manual refres
 - Titles and base/head branches are refreshed. PRs outside a native stack are ordered by branch.
 - Stacks and individual PRs are ordered by the oldest open PR's creation time, with repository and PR number breaking ties. A stack remains base-to-tip.
 
-Reconciliation is all-or-nothing. If any lookup fails, times out or returns unexpected data, the saved list is left unchanged and the next refresh tries again. A newly created PR is always saved before any network call. If another hook changes the list or resumes the session during a refresh, the stale result is discarded. Rows are reported only while the pane still belongs to that session, with sequence numbers reserved before network work so late reports cannot replace a newer session's rows.
+Reconciliation is all-or-nothing. If a required lookup fails, times out or returns unexpected data, the saved membership is retained and the next refresh tries again. A newly created PR is saved before any network call. If a capture changes the list or a start event replaces the pane's mapping during a refresh, the stale result is discarded. The worker also checks the terminal before reporting. Herdr does not offer an atomic occupant check and metadata update, so a pane change between that check and the write can briefly show stale rows; the next start event corrects them.
 
-State is stored in `${XDG_STATE_HOME:-$HOME/.local/state}/herdr-copilot-prs` and includes repository names, PR numbers, titles, branch names, and cached statuses. The plugin restricts its state directory to `0700` and files it accesses to `0600`. Existing prototype files gain these protections as sessions are loaded.
+State is stored in `${XDG_STATE_HOME:-$HOME/.local/state}/herdr-copilot-prs` and includes repository names, PR numbers, titles, branch names, cached statuses, pane mappings and queued events. The plugin restricts its state directory to `0700` and files and worker socket to `0600`. Existing prototype files gain these protections as sessions are loaded.
 
 ## Limits
 
 Tracking is best-effort, not a complete PR audit. PRs created in a browser, via `gh api`, on GitHub Enterprise, in background commands whose output appears later, or through unrecognized shell wrappers are not captured. PRs created before the plugin was enabled are not discovered unless already saved by the prototype. Use the add command for missed github.com PRs.
 
-Stack membership and titles are refreshed on the usual triggers; the poll also reconciles when a visible PR closes or merges. Stacks that are not registered as GitHub native stacks are not expanded. A saved PR that has been deleted or become inaccessible blocks reconciliation for that session until it is removed from the state file.
+Stack membership and titles are refreshed on the usual triggers and during periodic polls. Stacks that are not registered as GitHub native stacks are not expanded. A saved PR that has been deleted or become inaccessible blocks reconciliation for that session until it is removed from the state file.
 
 ## Development
 

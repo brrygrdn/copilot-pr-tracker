@@ -1,0 +1,393 @@
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import pr_status
+import pr_tracker
+import pr_worker
+
+
+class OwnershipTests(unittest.TestCase):
+    def setUp(self):
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": state.name})
+        env.start()
+        self.addCleanup(env.stop)
+        self.reports = []
+        self.pane = mock.patch.object(
+            pr_worker, "pane_info",
+            return_value={"agent": "copilot", "terminal_id": "terminal-1",
+                          "agent_session": {"value": "stale-session"}},
+        )
+        self.pane.start()
+        self.addCleanup(self.pane.stop)
+        report = mock.patch.object(pr_tracker, "report",
+                                   side_effect=lambda prs, **kwargs: self.reports.append((prs, kwargs)))
+        report.start()
+        self.addCleanup(report.stop)
+        self.worker = pr_worker.Tracker()
+        self.addCleanup(self.worker.close)
+
+    def event(self, session, timestamp):
+        return {"session": session, "timestamp": timestamp, "pane": "w1:p1", "socket": "/tmp/herdr.sock"}
+
+    def test_start_owns_pane_even_if_herdr_session_id_is_stale(self):
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(self.event("new-session", 100))
+        self.assertEqual(self.worker.lookup("/tmp/herdr.sock", "w1:p1")["session"], "new-session")
+        self.assertEqual(self.reports[-1][0], [])
+
+    def test_late_result_cannot_overwrite_replacement(self):
+        entered, release = threading.Event(), threading.Event()
+        with pr_tracker.locked_store("old-session") as path:
+            pr_tracker.save_prs(path, [{"repo": "a/b", "number": 1, "title": "", "base": "", "head": ""}])
+
+        def reconcile(prs, deadline):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return [dict(prs[0], title="Old result")]
+
+        with mock.patch.object(self.worker, "schedule"), \
+             mock.patch.object(pr_tracker, "reconcile", side_effect=reconcile):
+            self.worker.start(self.event("old-session", 100))
+            job = threading.Thread(target=self.worker.refresh, args=("/tmp/herdr.sock", "w1:p1", "old-session"))
+            job.start()
+            self.assertTrue(entered.wait(5))
+            self.worker.start(self.event("new-session", 200))
+            release.set()
+            job.join(5)
+        self.assertFalse(job.is_alive())
+        self.assertEqual(self.worker.lookup("/tmp/herdr.sock", "w1:p1")["session"], "new-session")
+        self.assertEqual(self.reports[-1][0], [])
+        with pr_tracker.locked_store("old-session") as path:
+            self.assertEqual(pr_tracker.load_prs(path)[0]["title"], "")
+
+    def test_late_end_does_not_clear_a_resumed_session(self):
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(self.event("same-session", 100))
+            self.worker.start(self.event("same-session", 200))
+            self.worker.end(self.event("same-session", 300))
+        self.assertEqual(self.worker.lookup("/tmp/herdr.sock", "w1:p1")["session"], "same-session")
+
+    def test_binding_survives_worker_restart(self):
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(self.event("session-1", 100))
+        restarted = pr_worker.Tracker()
+        self.addCleanup(restarted.close)
+        self.assertEqual(restarted.lookup("/tmp/herdr.sock", "w1:p1")["session"], "session-1")
+
+    def test_capture_is_saved_without_an_active_pane_and_deduplicated(self):
+        event = {"session": "old-session", "refs": [["a/b", 1], ["A/b", 1], ["a/b", 2]]}
+        self.worker.capture(event)
+        with pr_tracker.locked_store("old-session") as path:
+            self.assertEqual([pr["number"] for pr in pr_tracker.load_prs(path)], [1, 2])
+        self.assertEqual(self.reports, [])
+
+    def test_hook_queues_capture_while_worker_is_offline(self):
+        payload = {"sessionId": "session-1", "toolName": "bash", "toolArgs": {"command": "gh pr create"},
+                   "toolResult": {"resultType": "success", "textResultForLlm": "https://github.com/a/b/pull/42"}}
+        with mock.patch.dict(os.environ, {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1",
+                                         "HERDR_SOCKET_PATH": "/tmp/herdr.sock"}):
+            pr_tracker.handle_event("post-tool", payload)
+        queue = self.worker.directory / "events"
+        self.assertEqual(stat.S_IMODE(queue.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(next(queue.glob("*.json")).stat().st_mode), 0o600)
+        self.worker.drain()
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual(pr_tracker.load_prs(path)[0]["number"], 42)
+        self.assertEqual(list((self.worker.directory / "events").glob("*.json")), [])
+
+    def test_older_start_does_not_replace_newer_binding(self):
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(self.event("new-session", 200))
+            self.worker.start(self.event("old-session", 100))
+        self.assertEqual(self.worker.lookup("/tmp/herdr.sock", "w1:p1")["session"], "new-session")
+
+    def test_start_retries_if_binding_cannot_be_saved(self):
+        event = self.event("session-1", 100)
+        with mock.patch.object(self.worker, "persist", side_effect=OSError("disk full")), \
+             self.assertRaises(OSError):
+            self.worker.start(event)
+        self.assertIsNone(self.worker.lookup(event["socket"], event["pane"]))
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+        self.assertEqual(self.worker.lookup(event["socket"], event["pane"])["session"], "session-1")
+
+    def test_failure_retains_pr_and_marks_status_unknown(self):
+        event = self.event("session-1", 100)
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, [{"repo": "a/b", "number": 1, "status": "ready"}])
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=ValueError("offline")), \
+             mock.patch.object(pr_status, "fetch_statuses", side_effect=ValueError("offline")):
+            refreshed, status, errors = self.worker.refresh(event["socket"], event["pane"], event["session"])
+            self.assertEqual((refreshed, status), (False, False))
+            self.assertIn("offline", " ".join(errors))
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual(pr_tracker.load_prs(path)[0]["status"], "unknown")
+
+    def test_closed_pr_promotes_and_refreshes_next_pr(self):
+        event = self.event("session-1", 100)
+        original = {"repo": "a/b", "number": 1}
+        promoted = {"repo": "a/b", "number": 2}
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, [original])
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=[[original], [promoted]]), \
+             mock.patch.object(pr_status, "fetch_statuses", side_effect=[
+                 {("a/b", 1): "closed"}, {("a/b", 2): "checks"}]):
+            self.assertEqual(self.worker.refresh(event["socket"], event["pane"], event["session"]), (True, True, []))
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual(pr_tracker.load_prs(path), [dict(promoted, status="checks")])
+
+    def test_changed_pr_list_discards_network_result(self):
+        event = self.event("session-1", 100)
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, [{"repo": "a/b", "number": 1}])
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+
+        def capture(prs, deadline):
+            with mock.patch.object(self.worker, "schedule"):
+                self.worker.capture({"session": "session-1", "refs": [["a/b", 2]]})
+            return [dict(prs[0], title="Old result")]
+
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=capture), \
+             mock.patch.object(pr_status, "fetch_statuses", return_value={}):
+            self.assertEqual(self.worker.refresh(event["socket"], event["pane"], event["session"]),
+                             (False, False, ["PR list changed during refresh"]))
+        with pr_tracker.locked_store("session-1") as path:
+            prs = pr_tracker.load_prs(path)
+        self.assertEqual([pr["number"] for pr in prs], [1, 2])
+        self.assertNotEqual(prs[0].get("title"), "Old result")
+
+    def test_exit_is_cleared_only_after_herdr_no_longer_reports_copilot(self):
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(self.event("session-1", 100))
+        self.pane.stop()
+        with mock.patch.object(pr_worker, "pane_info", return_value={"agent": None, "terminal_id": "terminal-1"}):
+            self.worker.sweep()
+        self.assertIsNone(self.worker.lookup("/tmp/herdr.sock", "w1:p1"))
+        self.assertEqual(self.reports[-1][0], [])
+
+    def test_failed_exit_clear_is_retried(self):
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(self.event("session-1", 100))
+        with mock.patch.object(pr_worker, "pane_info", return_value={"agent": None, "terminal_id": "terminal-1"}):
+            with mock.patch.object(pr_tracker, "report", side_effect=OSError("unavailable")):
+                self.worker.sweep()
+            self.assertIsNotNone(self.worker.lookup("/tmp/herdr.sock", "w1:p1"))
+            self.worker.sweep()
+        self.assertIsNone(self.worker.lookup("/tmp/herdr.sock", "w1:p1"))
+
+    def test_invalid_stored_data_is_not_overwritten(self):
+        with pr_tracker.locked_store("session-1") as path:
+            path.write_text("invalid json")
+        with self.assertRaises(ValueError):
+            self.worker.capture({"session": "session-1", "refs": [["a/b", 1]]})
+        self.assertEqual(path.read_text(), "invalid json")
+
+    def test_refresh_request_checks_pane_ownership(self):
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(self.event("session-1", 100))
+        with self.assertRaisesRegex(ValueError, "different Copilot session"):
+            self.worker.request({"action": "refresh", "socket": "/tmp/herdr.sock", "pane": "w1:p1",
+                                 "session": "session-2"})
+
+    def test_terminal_replacement_rejects_stale_refresh(self):
+        event = self.event("session-1", 100)
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, [{"repo": "a/b", "number": 1}])
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+        with mock.patch.object(pr_tracker, "reconcile", return_value=[{"repo": "a/b", "number": 1,
+                                                                         "title": "Changed"}]), \
+             mock.patch.object(pr_status, "fetch_statuses", return_value={("a/b", 1): "ready"}), \
+             mock.patch.object(pr_worker, "pane_info", return_value={"agent": "copilot",
+                                                                      "terminal_id": "terminal-2"}):
+            self.assertEqual(self.worker.refresh(event["socket"], event["pane"], event["session"]),
+                             (False, False, ["pane ownership changed"]))
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertNotIn("title", pr_tracker.load_prs(path)[0])
+
+    def test_capture_during_refresh_schedules_a_fresh_result(self):
+        event = self.event("session-1", 100)
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, [{"repo": "a/b", "number": 1}])
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        def reconcile(prs, deadline):
+            calls.append([pr["number"] for pr in prs])
+            if len(calls) == 1:
+                entered.set()
+                self.assertTrue(release.wait(5))
+            return [dict(pr, title="Fresh") for pr in prs]
+
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=reconcile), \
+             mock.patch.object(pr_status, "fetch_statuses", side_effect=lambda prs, deadline: {
+                 (pr["repo"].lower(), pr["number"]): "ready" for pr in prs}):
+            self.worker.start(event)
+            self.assertTrue(entered.wait(5))
+            self.worker.capture({"session": "session-1", "refs": [["a/b", 2]]})
+            release.set()
+            self.worker.close()
+        self.assertEqual(calls, [[1], [1, 2]])
+        with pr_tracker.locked_store("session-1") as path:
+            prs = pr_tracker.load_prs(path)
+        self.assertEqual([pr["number"] for pr in prs], [1, 2])
+        self.assertTrue(all(pr["title"] == "Fresh" and pr["status"] == "ready" for pr in prs))
+
+    def test_add_saves_before_a_failed_refresh(self):
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(self.event("session-1", 100))
+            pr_tracker.enqueue_event("post-tool", "session-1", 101, "w1:p1", "/tmp/herdr.sock", [("a/b", 3)])
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=ValueError("offline")), \
+             mock.patch.object(pr_status, "fetch_statuses", side_effect=ValueError("offline")), \
+             mock.patch.object(self.worker, "schedule"):
+            result = self.worker.request({"action": "refresh", "socket": "/tmp/herdr.sock", "pane": "w1:p1",
+                                          "session": "session-1"})
+        self.assertFalse(result["refreshed"])
+        self.assertFalse(result["statusRefreshed"])
+        self.assertEqual(result["prs"][0]["number"], 3)
+
+
+class WorkerIntegrationTests(unittest.TestCase):
+    def test_second_worker_does_not_read_state_before_acquiring_lock(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.dict(os.environ, {"XDG_STATE_HOME": temporary}), \
+             mock.patch.object(pr_worker.fcntl, "flock", side_effect=BlockingIOError), \
+             mock.patch.object(pr_worker, "Tracker") as tracker:
+            self.assertEqual(pr_worker.main(), 0)
+            tracker.assert_not_called()
+
+    def test_hooks_commands_and_restart_with_stale_herdr_identity(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+            root = Path(temporary)
+            herdr = root / "herdr"
+            herdr.write_text("""#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\\n")
+pane = {"agent": "copilot", "terminal_id": "terminal-1",
+        "terminal_title_stripped": "Example - GitHub Copilot",
+        "agent_session": {"value": "stale-session"}}
+print(json.dumps({"result": {"pane": pane}}))
+""")
+            gh = root / "gh"
+            gh.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+if Path(os.environ["FAKE_GH_FAIL"]).exists():
+    print("GitHub unavailable", file=sys.stderr)
+    sys.exit(1)
+if any("stacks?" in arg for arg in sys.argv):
+    print("[]")
+else:
+    pr = {"state": "OPEN", "title": "PR", "baseRefName": "main", "headRefName": "branch",
+          "createdAt": "2026-01-01T00:00:00Z", "isDraft": True, "mergeable": "MERGEABLE",
+          "mergeStateStatus": "BLOCKED", "reviewDecision": None, "headRefOid": "abc",
+          "commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]}}
+    print(json.dumps({"data": {"p0": {"pullRequest": pr}}}))
+""")
+            herdr.chmod(0o700)
+            gh.chmod(0o700)
+            opener = root / ("open" if sys.platform == "darwin" else "xdg-open")
+            opener.write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "$FAKE_OPEN_LOG"\n')
+            opener.chmod(0o700)
+            scripts = Path(pr_tracker.__file__).parent
+            env = dict(os.environ, XDG_STATE_HOME=temporary, HERDR_ENV="1", HERDR_PANE_ID="w1:p1",
+                       HERDR_ACTIVE_PANE_ID="w1:p1", HERDR_SOCKET_PATH="/tmp/fake.sock",
+                       HERDR_BIN_PATH=str(herdr), COPILOT_AGENT_SESSION_ID="session-1",
+                       FAKE_LOG=str(root / "reports"), FAKE_OPEN_LOG=str(root / "opened"),
+                       FAKE_GH_FAIL=str(root / "gh-fail"),
+                       PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
+            worker = None
+
+            def start_worker():
+                process = subprocess.Popen([sys.executable, str(scripts / "pr_worker.py")], env=env,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.addCleanup(lambda: process.poll() is None and (process.terminate(), process.wait(timeout=10)))
+                for _ in range(100):
+                    if process.poll() is not None:
+                        self.fail(f"worker exited: {process.returncode}")
+                    try:
+                        with mock.patch.dict(os.environ, env):
+                            pr_tracker.worker_request({"action": "lookup", "pane": "w", "socket": "/tmp/fake.sock"},
+                                                      timeout=1)
+                    except ValueError as error:
+                        if "tracker worker unavailable" not in str(error):
+                            return process
+                    time.sleep(0.05)
+                self.fail("worker did not start")
+
+            def hook(event, payload):
+                subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), event], input=json.dumps(payload),
+                               env=env, text=True, capture_output=True, check=True, timeout=5)
+
+            worker = start_worker()
+            socket_path = root / "herdr-copilot-prs" / "worker" / "worker.sock"
+            self.assertEqual(stat.S_IMODE(socket_path.stat().st_mode), 0o600)
+            hook("session-start", {"sessionId": "session-1", "timestamp": 1000})
+            hook("post-tool", {"sessionId": "session-1", "timestamp": 1001, "toolName": "bash",
+                               "toolArgs": {"command": "gh pr create"}, "toolResult": {
+                                   "resultType": "success",
+                                   "textResultForLlm": "https://github.com/acme/app/pull/1"}})
+            refresh = subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), "refresh"],
+                                     env=env, text=True, capture_output=True, timeout=70)
+            result = json.loads(refresh.stdout)
+            self.assertTrue(result["refreshed"], refresh.stderr)
+            self.assertTrue(result["statusRefreshed"], refresh.stderr)
+            self.assertEqual(result["prs"][0]["status"], "draft")
+            added = subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), "add",
+                                    "https://github.com/acme/app/pull/1"], env=env, text=True,
+                                   capture_output=True, timeout=70, check=True)
+            self.assertEqual(len(json.loads(added.stdout)["prs"]), 1)
+            listed = subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), "list"], env=env,
+                                    text=True, capture_output=True, timeout=5, check=True)
+            self.assertEqual(json.loads(listed.stdout)["prs"][0]["number"], 1)
+            picker = subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), "pick"], env=env,
+                                    input="1\n", text=True, capture_output=True, timeout=10, check=True)
+            self.assertIn("Select pull request for Example", picker.stdout)
+            self.assertEqual((root / "opened").read_text().strip(), "https://github.com/acme/app/pull/1")
+            (root / "gh-fail").touch()
+            failed = subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), "refresh"], env=env,
+                                    text=True, capture_output=True, timeout=70)
+            self.assertEqual(failed.returncode, 1)
+            self.assertIn("GitHub unavailable", failed.stderr)
+            self.assertEqual(json.loads(failed.stdout)["prs"][0]["status"], "unknown")
+            (root / "gh-fail").unlink()
+            calls = [json.loads(line) for line in (root / "reports").read_text().splitlines()]
+            self.assertFalse(any("release-agent" in call or "report-agent-session" in call for call in calls))
+            self.assertTrue(any("report-metadata" in call for call in calls))
+
+            worker.terminate()
+            worker.wait(timeout=10)
+            hook("post-tool", {"sessionId": "offline", "timestamp": 1002, "toolName": "bash",
+                               "toolArgs": {"command": "gh pr create"}, "toolResult": {
+                                   "resultType": "success",
+                                   "textResultForLlm": "https://github.com/acme/app/pull/2"}})
+            worker = start_worker()
+            with mock.patch.dict(os.environ, env):
+                binding = pr_tracker.worker_request({"action": "lookup", "pane": "w1:p1",
+                                                     "socket": "/tmp/fake.sock"})
+            self.assertEqual(binding["session"], "session-1")
+            with mock.patch.dict(os.environ, env), pr_tracker.locked_store("offline") as path:
+                self.assertEqual(pr_tracker.load_prs(path)[0]["number"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

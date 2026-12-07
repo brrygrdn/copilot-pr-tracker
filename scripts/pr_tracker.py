@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -26,7 +27,6 @@ REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_]*))")
 SLOTS = 8
 STATUSES = {"unknown", "review", "ready", "merging", "draft", "checks", "blocked"}
-# Leaves headroom inside the 30-second hook timeout.
 NETWORK_BUDGET = 20
 
 
@@ -197,22 +197,6 @@ def save_prs(path, prs):
             os.unlink(name)
 
 
-def active_session(path):
-    try:
-        return json.loads(path.with_suffix(".active").read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        return None
-
-
-def mark_session(path, sequence=None, timestamp=None):
-    active = {"pane": os.environ["HERDR_PANE_ID"], "socket": os.environ.get("HERDR_SOCKET_PATH"),
-              "started": time.monotonic_ns() if sequence is None else sequence, "timestamp": timestamp}
-    fd = os.open(path.with_suffix(".active"), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as output:
-        os.fchmod(output.fileno(), 0o600)
-        json.dump(active, output)
-
-
 def report(prs, pane=None, sequence=None, socket=None):
     pane = pane or os.environ["HERDR_PANE_ID"]
     command = [os.environ.get("HERDR_BIN_PATH") or "herdr", "pane", "report-metadata", pane,
@@ -226,23 +210,8 @@ def report(prs, pane=None, sequence=None, socket=None):
             command.extend(["--token", f"pr{index + 1}={label}"])
         else:
             command.extend(["--clear-token", f"pr{index + 1}"])
-    options = {"env": dict(os.environ, HERDR_SOCKET_PATH=socket)} if socket else {}
+    options = {"env": dict(os.environ, HERDR_ENV="1", HERDR_SOCKET_PATH=socket)} if socket else {}
     subprocess.run(command, capture_output=True, check=True, timeout=5, **options)
-
-
-def report_current(session, path, prs, active, sequence):
-    import pr_status
-    pane, socket = os.environ["HERDR_PANE_ID"], os.environ.get("HERDR_SOCKET_PATH")
-    matches = active is None or (
-        isinstance(active, dict) and active.get("pane") == pane and active.get("socket") == socket
-        and type(active.get("started")) is int and active["started"] <= sequence)
-    if matches and active_session(path) == active:
-        current = pr_status.herdr("pane", "get", pane, deadline=time.monotonic() + 2)["result"]["pane"]
-        if pr_status.copilot_session(current) == session:
-            report(prs, sequence=sequence)
-            return True
-    print("copilot-pr-tracker: pane ownership changed; saved PRs were not reported", file=sys.stderr)
-    return False
 
 
 def remaining(deadline):
@@ -376,119 +345,59 @@ def reconcile(prs, deadline):
     return [pr for group in sorted(components, key=age) for pr in group]
 
 
-def report_session(session, sequence=None):
-    import pr_status
-    pane = os.environ["HERDR_PANE_ID"]
-    sequence = time.time_ns() if sequence is None else sequence
-    deadline = time.monotonic() + 2
-    # Reserve the repair's order before I/O, so a newer startup always wins.
-    for attempt in range(2):
-        pr_status.herdr("pane", "report-agent-session", pane, "--source", "herdr:copilot",
-                        "--agent", "copilot", "--agent-session-id", session,
-                        "--seq", str(sequence + attempt * 2), deadline=deadline)
-        current = pr_status.herdr("pane", "get", pane, deadline=deadline)["result"]["pane"]
-        detected = pr_status.copilot_session(current)
-        if detected == session:
-            return
-        if attempt or not detected:
-            raise ValueError("Herdr did not accept the current Copilot session ID")
-        # Herdr acknowledges conflicting Copilot IDs without replacing them.
-        pr_status.herdr("pane", "release-agent", pane, "--source", "herdr:copilot",
-                        "--agent", "copilot", "--seq", str(sequence + 1), deadline=deadline)
-
-
 def handle_event(event, payload):
-    if os.environ.get("HERDR_ENV") != "1" or not os.environ.get("HERDR_PANE_ID"):
+    pane, socket_path = os.environ.get("HERDR_PANE_ID"), os.environ.get("HERDR_SOCKET_PATH")
+    if os.environ.get("HERDR_ENV") != "1" or not pane or not socket_path:
         return
-    sequence = time.monotonic_ns()
-    identity_sequence = time.time_ns() if event == "session-start" else None
+    session = payload.get("sessionId")
+    if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+        raise ValueError("invalid session ID")
     timestamp = payload.get("timestamp")
     if type(timestamp) is not int or timestamp < 0:
-        timestamp = None
-    session = payload.get("sessionId")
-    if event == "session-end":
-        with locked_store(session) as path:
-            active = active_session(path)
-            if (not isinstance(active, dict) or active.get("pane") != os.environ["HERDR_PANE_ID"]
-                    or active.get("socket") != os.environ.get("HERDR_SOCKET_PATH")
-                    or timestamp is None or type(active.get("timestamp")) is not int
-                    or timestamp <= active["timestamp"]):
-                return
-            path.with_suffix(".active").unlink(missing_ok=True)
-            import pr_status
-            current = pr_status.herdr("pane", "get", os.environ["HERDR_PANE_ID"],
-                                      deadline=time.monotonic() + 2)["result"]["pane"]
-            if pr_status.copilot_session(current) == session:
-                report([], sequence=sequence)
-        return
+        if event == "session-start":
+            raise ValueError("session start is missing its timestamp")
+        timestamp = time.time_ns() // 1_000_000
     refs = created_prs(payload) if event == "post-tool" else []
     if event == "post-tool" and not refs:
         return
-    if event not in {"post-tool", "session-start"}:
+    if event not in {"post-tool", "session-start", "session-end"}:
         raise ValueError("invalid event")
-    if event == "session-start":
-        with locked_store(session) as path:
-            active = active_session(path)
-            if isinstance(active, dict) and (
-                    type(active.get("started")) is int and active["started"] > sequence
-                    or timestamp is not None and type(active.get("timestamp")) is int
-                    and timestamp <= active["timestamp"]):
-                return
-            mark_session(path, sequence=sequence, timestamp=timestamp)
-        try:
-            report_session(session, sequence=identity_sequence)
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-            print(f"copilot-pr-tracker: could not report Copilot session identity "
-                  f"({type(error).__name__}: {error}); status refresh will still verify the pane",
-                  file=sys.stderr)
-    update_session(session, refs, reset_status=event == "session-start", network_budget=8, sequence=sequence)
-    import pr_status
-    pr_status.poll_current(session, timeout=12)
+    enqueue_event(event, session, timestamp, pane, socket_path, refs)
 
 
-def update_session(session, refs=(), reset_status=False, network_budget=NETWORK_BUDGET, sequence=None):
-    # Reserve both reports before I/O so later activations always sort ahead of them.
-    sequence = time.monotonic_ns() if sequence is None else sequence
-    with locked_store(session) as path:
-        active = active_session(path)
-        if reset_status and (not isinstance(active, dict) or active.get("started") != sequence):
-            return False
-        prs = load_prs(path)
-        changed = False
-        if reset_status:
-            for pr in prs:
-                if "status" in pr:
-                    del pr["status"]
-                    changed = True
-        known = {(p["repo"].lower(), p["number"]) for p in prs}
-        for repo, number in refs:
-            if (repo.lower(), number) not in known:
-                prs.append({"repo": repo, "number": number, "title": "", "base": "", "head": ""})
-                known.add((repo.lower(), number))
-        prs = stack_order(prs)
-        if refs or changed:
-            save_prs(path, prs)
-        snapshot = load_prs(path)
-        reported = report_current(session, path, prs, active, sequence)
-
-    if not snapshot:
-        return reported
+def enqueue_event(event, session, timestamp, pane, socket_path, refs):
+    queue = store_dir() / "worker" / "events"
+    queue.mkdir(mode=0o700, parents=True, exist_ok=True)
+    queue.parent.parent.chmod(0o700)
+    queue.parent.chmod(0o700)
+    queue.chmod(0o700)
+    data = {"event": event, "session": session, "timestamp": timestamp,
+            "pane": pane, "socket": socket_path, "refs": refs}
+    name = None
     try:
-        candidate = reconcile(snapshot, time.monotonic() + network_budget)
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
-        print("copilot-pr-tracker: could not refresh PR details; saved PRs will be retried", file=sys.stderr)
-        return False
-    with locked_store(session) as path:
-        current = load_prs(path)
-        # Another hook changed the list meanwhile; its own refresh will reconcile.
-        if current != snapshot or active_session(path) != active:
-            print("copilot-pr-tracker: PR list or session activation changed during refresh; "
-                  "retry to refresh it", file=sys.stderr)
-            return False
-        if candidate != current:
-            save_prs(path, candidate)
-            reported = report_current(session, path, candidate, active, sequence + 1)
-    return reported
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=queue, delete=False) as output:
+            name = output.name
+            json.dump(data, output)
+        os.replace(name, queue / f"{time.time_ns()}-{Path(name).name}.json")
+    finally:
+        if name and os.path.exists(name):
+            os.unlink(name)
+
+
+def worker_request(request, timeout=150):
+    path = store_dir() / "worker" / "worker.sock"
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(timeout)
+            client.connect(str(path))
+            client.sendall((json.dumps(request) + "\n").encode())
+            with client.makefile("rb") as response:
+                data = json.loads(response.readline())
+    except (OSError, ValueError) as error:
+        raise ValueError(f"tracker worker unavailable: {error}") from error
+    if "error" in data:
+        raise ValueError(data["error"])
+    return data["result"]
 
 
 def picker_box(index, pr, columns, color):
@@ -528,13 +437,10 @@ def pick():
         return pr_status.herdr("pane", "get", pane)["result"]["pane"]
 
     current = pane_info()
-    session = pr_status.copilot_session(current)
-    if not session:
-        raise ValueError("the active pane is not a Copilot session")
+    request = {"action": "lookup", "pane": pane, "socket": socket}
+    binding = worker_request(request)
+    session = binding["session"]
     with locked_store(session) as path:
-        active = active_session(path)
-        if not isinstance(active, dict) or active.get("pane") != pane or active.get("socket") != socket:
-            raise ValueError("the active pane is not tracked")
         prs = load_prs(path)
 
     name = current.get("terminal_title_stripped") or session
@@ -578,8 +484,9 @@ def pick():
     except (EOFError, KeyboardInterrupt):
         return 0
 
+    current_binding = worker_request(request)
     with locked_store(session) as path:
-        if (pr_status.copilot_session(pane_info()) != session or active_session(path) != active
+        if (current_binding != binding
                 or not any(p["repo"].lower() == pr["repo"].lower() and p["number"] == pr["number"]
                            for p in load_prs(path))):
             raise ValueError("the pane or PR list changed; open the picker again")
@@ -606,6 +513,8 @@ def main(argv=None):
         session = os.environ.get("COPILOT_AGENT_SESSION_ID")
         if not session:
             raise ValueError("COPILOT_AGENT_SESSION_ID is not set; run this command from Copilot")
+        if not SESSION_ID.fullmatch(session):
+            raise ValueError("invalid session ID")
         result = {"sessionId": session}
         if args.command != "list":
             if os.environ.get("HERDR_ENV") != "1" or not os.environ.get("HERDR_PANE_ID"):
@@ -616,11 +525,24 @@ def main(argv=None):
                 if not ref:
                     raise ValueError("expected a github.com PR URL: https://github.com/owner/repo/pull/123")
                 refs.append(ref)
-            result["refreshed"] = update_session(session, refs)
-            import pr_status
-            result["statusRefreshed"] = pr_status.poll_current(session)
-        with locked_store(session) as path:
-            result["prs"] = load_prs(path)
+                socket_path = os.environ.get("HERDR_SOCKET_PATH")
+                if not socket_path:
+                    raise ValueError("HERDR_SOCKET_PATH is not set")
+                enqueue_event("post-tool", session, time.time_ns() // 1_000_000,
+                              os.environ["HERDR_PANE_ID"], socket_path, refs)
+            try:
+                result = worker_request({"action": "refresh", "session": session,
+                                         "pane": os.environ["HERDR_PANE_ID"],
+                                         "socket": os.environ.get("HERDR_SOCKET_PATH")})
+            except ValueError as error:
+                if refs:
+                    raise ValueError(f"{error}; the PR was queued for the worker") from error
+                raise
+            for error in result.get("errors", []):
+                print(f"copilot-pr-tracker: {error}", file=sys.stderr)
+        else:
+            with locked_store(session) as path:
+                result["prs"] = load_prs(path)
         print(json.dumps(result, indent=2))
         return 0 if result.get("refreshed", True) and result.get("statusRefreshed", True) else 1
     except Exception as error:
