@@ -186,6 +186,8 @@ class Tracker:
                     raise ValueError("invalid PR status")
                 statuses[key] = status
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
+                if isinstance(error, pr_status.CheckStateUnavailable):
+                    statuses[key] = "checks-unknown"
                 message = f"status refresh failed for {pr['repo']}#{pr['number']}: {pr_status.error_detail(error)}"
                 errors.append(message)
                 print(f"copilot-pr-tracker: {message}", file=sys.stderr)

@@ -182,6 +182,34 @@ class OwnershipTests(unittest.TestCase):
             self.assertEqual([pr["status"] for pr in pr_tracker.load_prs(path)], ["unknown", "ready"])
         self.assertEqual([pr["status"] for pr in self.reports[-1][0]], ["unknown", "ready"])
 
+    def test_check_lookup_failure_is_a_warning_and_other_prs_update(self):
+        event = self.event("session-1", 100)
+        prs = [{"repo": "a/b", "number": 1}, {"repo": "a/b", "number": 2}]
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, prs)
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+
+        def gh_api(args, deadline):
+            query = args[-1]
+            if "contexts(" in query:
+                raise TimeoutError("checks timed out")
+            state = "FAILURE" if "pullRequest(number:1)" in query else "SUCCESS"
+            item = {"state": "OPEN", "headRefOid": "abc", "isDraft": False, "mergeable": "MERGEABLE",
+                    "mergeStateStatus": "CLEAN", "reviewDecision": None,
+                    "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": state}}}]}}
+            return {"data": {"p0": {"pullRequest": item}}}
+
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: prs), \
+             mock.patch.object(pr_tracker, "gh_api", side_effect=gh_api):
+            refreshed, status_refreshed, errors = self.worker.refresh(event["socket"], event["pane"], event["session"])
+        self.assertTrue(refreshed)
+        self.assertFalse(status_refreshed)
+        self.assertIn("checks timed out", " ".join(errors))
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual([pr["status"] for pr in pr_tracker.load_prs(path)], ["checks-unknown", "ready"])
+        self.assertEqual([pr["status"] for pr in self.reports[-1][0]], ["checks-unknown", "ready"])
+
     def test_status_lookups_run_independently(self):
         started = threading.Barrier(2)
 

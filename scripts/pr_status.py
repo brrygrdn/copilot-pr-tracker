@@ -7,6 +7,14 @@ import time
 import pr_tracker
 
 
+class CheckStateUnavailable(ValueError):
+    pass
+
+
+class PullRequestChanged(ValueError):
+    pass
+
+
 def classify(pr, check_state):
     if pr.get("isDraft") is True:
         return "draft"
@@ -49,7 +57,7 @@ def required_check_state(pr, head, deadline):
         try:
             item = response["data"]["p0"]["pullRequest"]
             if item["headRefOid"] != head:
-                raise ValueError("PR head changed during status lookup")
+                raise PullRequestChanged("PR head changed during status lookup")
             if item["state"] in {"CLOSED", "MERGED"}:
                 return "closed"
             if item["state"] != "OPEN":
@@ -117,14 +125,19 @@ def fetch_statuses(prs, deadline):
             try:
                 rollup = item["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
                 state = rollup["state"] if rollup is not None else None
-                if rollup is not None and not isinstance(state, str):
+                if rollup is not None and state not in {"SUCCESS", "EXPECTED", "PENDING", "FAILURE", "ERROR"}:
                     raise ValueError("invalid checks state")
-            except (KeyError, TypeError, IndexError) as error:
-                raise ValueError("incomplete checks response") from error
+            except (KeyError, TypeError, IndexError, ValueError) as error:
+                raise CheckStateUnavailable(f"incomplete checks response: {error}") from error
             if (state in {"FAILURE", "ERROR"} and item.get("isDraft") is False
                     and not item.get("mergeQueueEntry") and item.get("mergeable") != "CONFLICTING"
                     and item.get("mergeStateStatus") != "BEHIND"):
-                state = required_check_state(pr, item["headRefOid"], deadline)
+                try:
+                    state = required_check_state(pr, item["headRefOid"], deadline)
+                except PullRequestChanged:
+                    raise
+                except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
+                    raise CheckStateUnavailable(error_detail(error)) from error
             status = "closed" if state == "closed" else classify(item, state)
         statuses[(pr["repo"].lower(), pr["number"])] = status
     return statuses

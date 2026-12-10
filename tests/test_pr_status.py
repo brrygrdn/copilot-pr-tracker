@@ -94,7 +94,7 @@ class StatusLookupTests(unittest.TestCase):
                     self.assertEqual(pr_status.fetch_statuses([{"repo": "acme/app", "number": 1}],
                                                               time.monotonic() + 10), {("acme/app", 1): expected})
                 else:
-                    with self.assertRaisesRegex(ValueError, "head changed"):
+                    with self.assertRaisesRegex(pr_status.PullRequestChanged, "head changed"):
                         pr_status.fetch_statuses([{"repo": "acme/app", "number": 1}], time.monotonic() + 10)
                 self.assertIn('after:"next"', api.call_args.args[0][-1])
 
@@ -166,6 +166,13 @@ class StatusLookupTests(unittest.TestCase):
             with self.subTest(response=response), mock.patch.object(pr_status.pr_tracker, "gh_api", return_value=response):
                 with self.assertRaises(ValueError):
                     pr_status.fetch_statuses([{"repo": "acme/app", "number": 1}], time.monotonic() + 10)
+
+    def test_invalid_rollup_reports_unverified_checks(self):
+        pr = {**detail(), "state": "OPEN", "commits": {"nodes": [
+            {"commit": {"statusCheckRollup": {"state": "OTHER"}}}]}}
+        with mock.patch.object(pr_status.pr_tracker, "gh_api", return_value={"data": {"p0": {"pullRequest": pr}}}):
+            with self.assertRaises(pr_status.CheckStateUnavailable):
+                pr_status.fetch_statuses([{"repo": "acme/app", "number": 1}], time.monotonic() + 10)
 
 
 if __name__ == "__main__":
