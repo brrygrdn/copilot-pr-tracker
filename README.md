@@ -47,14 +47,14 @@ Add or merge this into `~/.config/herdr/config.toml`. If you already have a Copi
 copilot = [
   ["state_icon", "agent", "state_text"],
   ["terminal_title_stripped"],
-  [{ token = "$pr1", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr2", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr3", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr4", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr5", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr6", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr7", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
-  [{ token = "$pr8", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr1", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[checks-unknown]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr2", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[checks-unknown]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr3", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[checks-unknown]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr4", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[checks-unknown]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr5", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[checks-unknown]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr6", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[checks-unknown]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr7", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[checks-unknown]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
+  [{ token = "$pr8", fg = "#268bd2", rules = [{ starts_with = "[ready]", fg = "#859900" }, { starts_with = "[merging]", fg = "#859900" }, { starts_with = "[draft]", fg = "#839496" }, { starts_with = "[unknown]", fg = "#839496" }, { starts_with = "[checks]", fg = "#b58900" }, { starts_with = "[checks-unknown]", fg = "#b58900" }, { starts_with = "[blocked]", fg = "#dc322f" }] }],
   ["workspace", "tab"],
 ]
 ```
@@ -83,11 +83,12 @@ Rows show their status as well as a colour:
 | `ready` | Green | Ready to merge |
 | `merging` | Green | In the merge queue |
 | `draft` | Grey | Draft PR |
-| `checks` | Yellow | Required checks pending |
-| `blocked` | Red | Conflicts, an out-of-date branch (`BEHIND`), failing or stale required checks, an unmergeable queue entry, or another merge restriction (`BLOCKED`) not explained by pending checks or reviews |
+| `checks` | Yellow | Checks pending |
+| `checks-unknown` | Yellow | PR found, but checks could not be verified |
+| `blocked` | Red | Conflicts, an out-of-date branch (`BEHIND`), failing required checks, an unmergeable queue entry, or another merge restriction (`BLOCKED`) not explained by pending checks or reviews |
 | `unknown` | Grey | Status unavailable or not yet classified |
 
-Draft takes precedence over other states. Queue membership takes precedence over ordinary checks and mergeability fields; an `UNMERGEABLE` queue entry is shown as blocked. Optional checks do not affect the colour.
+Draft takes precedence over other states. Queue membership takes precedence over ordinary checks and mergeability fields; an `UNMERGEABLE` queue entry is shown as blocked. When the overall check state fails, the tracker checks whether the failures are required. Pending optional checks can still make the overall state show `checks`.
 
 ## Worker setup
 
@@ -150,7 +151,7 @@ Only one worker can run at a time. It checks the first eight saved PRs per track
 
 Session start/resume and newly captured PRs trigger an immediate status refresh, and failed GitHub status requests are retried once.
 
-Colours reflect the most recent successful poll, not live data. If both attempts fail, the worker log includes the GitHub CLI error and affected rows become unknown; if the worker stops, the last status can become stale. The manual refresh and add commands also update visible PR statuses.
+Colours reflect the most recent successful poll, not live data. Status lookups run independently for each PR. If a lookup fails, the worker log identifies the PR and its row becomes `unknown`, or `checks-unknown` if only its checks could not be verified; other PRs can still update. If the worker stops, the last status can become stale. The manual refresh and add commands also update visible PR statuses.
 
 ## How it works
 

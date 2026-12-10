@@ -355,6 +355,11 @@ class PickerTests(unittest.TestCase):
         self.assertTrue(all(line.startswith("\033[38;2;133;153;0m") for line in lines))
         self.assertIn("Status: merging", lines[-2])
 
+    def test_unverified_checks_use_yellow_in_the_picker(self):
+        lines = pr_tracker.picker_box(1, {"repo": "acme/app", "number": 7, "status": "checks-unknown"}, 60, True)
+        self.assertTrue(all(line.startswith("\033[38;2;181;137;0m") for line in lines))
+        self.assertIn("Status: checks-unknown", lines[-2])
+
     def test_box_separates_fields_and_colors_by_status(self):
         pr = {"repo": "acme/app", "number": 7, "title": "Fix issue", "status": "checks"}
         lines = pr_tracker.picker_box(1, pr, 60, True)
