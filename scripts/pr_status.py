@@ -7,7 +7,7 @@ import time
 import pr_tracker
 
 
-def classify(pr, contexts):
+def classify(pr, check_state):
     if pr.get("isDraft") is True:
         return "draft"
     if pr.get("isDraft") is not False:
@@ -15,38 +15,15 @@ def classify(pr, contexts):
     queue = pr.get("mergeQueueEntry")
     if queue:
         return "blocked" if queue.get("state") == "UNMERGEABLE" else "merging"
-    failed, pending, unknown = False, False, False
-    for context in contexts:
-        if context.get("isRequired") is False:
-            continue
-        if context.get("isRequired") is not True:
-            unknown = True
-            continue
-        if context.get("__typename") == "StatusContext":
-            state = context.get("state")
-            failed |= state in {"FAILURE", "ERROR"}
-            pending |= state in {"EXPECTED", "PENDING"}
-            unknown |= state not in {"SUCCESS", "FAILURE", "ERROR", "EXPECTED", "PENDING"}
-        elif context.get("__typename") == "CheckRun":
-            status, conclusion = context.get("status"), context.get("conclusion")
-            if status != "COMPLETED":
-                pending |= status in {"QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED"}
-                unknown |= status not in {"QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED"}
-            else:
-                failed |= conclusion in {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
-                unknown |= conclusion not in {"SUCCESS", "NEUTRAL", "SKIPPED", "FAILURE", "TIMED_OUT",
-                                              "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
-        else:
-            unknown = True
-    if pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "BEHIND" or failed:
+    if pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "BEHIND" or check_state in {"FAILURE", "ERROR"}:
         return "blocked"
-    if pending:
+    if check_state in {"EXPECTED", "PENDING"}:
         return "checks"
     if pr.get("reviewDecision") in {"REVIEW_REQUIRED", "CHANGES_REQUESTED"}:
         return "review"
     if pr.get("mergeStateStatus") == "BLOCKED":
         return "blocked"
-    if (not unknown and pr.get("reviewDecision") in {None, "APPROVED"}
+    if (check_state in {None, "SUCCESS"} and pr.get("reviewDecision") in {None, "APPROVED"}
             and pr.get("mergeable") == "MERGEABLE"
             and pr.get("mergeStateStatus") in {"CLEAN", "HAS_HOOKS", "UNSTABLE"}):
         return "ready"
@@ -54,58 +31,37 @@ def classify(pr, contexts):
 
 
 def fetch_statuses(prs, deadline):
-    pending = {index: None for index in range(len(prs))}
-    checks, details = {}, {}
-    while pending:
-        fields = []
-        for index, cursor in pending.items():
-            pr = prs[index]
-            owner, repo = pr["repo"].split("/", 1)
-            after = f", after:{json.dumps(cursor)}" if cursor else ""
-            fields.append(
-                f"p{index}: repository(owner:{json.dumps(owner)},name:{json.dumps(repo)}) "
-                f"{{ pullRequest(number:{pr['number']}) {{ state isDraft mergeable mergeStateStatus "
-                f"reviewDecision mergeQueueEntry {{ state }} headRefOid commits(last:1) {{ nodes {{ commit {{ statusCheckRollup "
-                f"{{ contexts(first:100{after}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ __typename "
-                f"... on CheckRun {{ status conclusion isRequired(pullRequestNumber:{pr['number']}) }} "
-                f"... on StatusContext {{ state isRequired(pullRequestNumber:{pr['number']}) }} "
-                f"}} }} }} }} }} }} }} }}"
-            )
-        response = gh_api(["graphql", "-f", "query=query { " + " ".join(fields) + " }"], deadline)
-        if response.get("errors") or not isinstance(response.get("data"), dict):
-            raise ValueError("incomplete status response")
-        next_pages = {}
-        for index in pending:
-            repo = response["data"].get(f"p{index}") or {}
-            item = repo.get("pullRequest") or {}
-            if item.get("state") not in {"OPEN", "CLOSED", "MERGED"} or not isinstance(item.get("headRefOid"), str):
-                raise ValueError("missing PR status")
-            if index in details and item["headRefOid"] != details[index]["headRefOid"]:
-                raise ValueError("PR head changed during status lookup")
-            details[index] = item
-            if item["state"] != "OPEN":
-                continue
+    fields = []
+    for index, pr in enumerate(prs):
+        owner, repo = pr["repo"].split("/", 1)
+        fields.append(
+            f"p{index}: repository(owner:{json.dumps(owner)},name:{json.dumps(repo)}) "
+            f"{{ pullRequest(number:{pr['number']}) {{ state isDraft mergeable mergeStateStatus "
+            f"reviewDecision mergeQueueEntry {{ state }} headRefOid commits(last:1) "
+            f"{{ nodes {{ commit {{ statusCheckRollup {{ state }} }} }} }} }} }}"
+        )
+    response = gh_api(["graphql", "-f", "query=query { " + " ".join(fields) + " }"], deadline)
+    if response.get("errors") or not isinstance(response.get("data"), dict):
+        raise ValueError("incomplete status response")
+    statuses = {}
+    for index, pr in enumerate(prs):
+        repo = response["data"].get(f"p{index}") or {}
+        item = repo.get("pullRequest") or {}
+        if item.get("state") not in {"OPEN", "CLOSED", "MERGED"} or not isinstance(item.get("headRefOid"), str):
+            raise ValueError("missing PR status")
+        if item["state"] != "OPEN":
+            status = "closed"
+        else:
             try:
                 rollup = item["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
-                page = rollup["contexts"] if rollup is not None else None
-                if page is not None:
-                    nodes, page_info = page["nodes"], page["pageInfo"]
-                    if not isinstance(nodes, list) or not all(isinstance(node, dict) for node in nodes):
-                        raise ValueError("invalid checks")
-                    checks.setdefault(index, []).extend(nodes)
-                    if page_info["hasNextPage"] is True:
-                        cursor = page_info["endCursor"]
-                        if not isinstance(cursor, str) or not cursor or cursor == pending[index]:
-                            raise ValueError("invalid checks cursor")
-                        next_pages[index] = cursor
-                    elif page_info["hasNextPage"] is not False:
-                        raise ValueError("invalid checks page")
+                state = rollup["state"] if rollup is not None else None
+                if rollup is not None and not isinstance(state, str):
+                    raise ValueError("invalid checks state")
             except (KeyError, TypeError, IndexError) as error:
                 raise ValueError("incomplete checks response") from error
-        pending = next_pages
-    return {(pr["repo"].lower(), pr["number"]): (
-        "closed" if details[index]["state"] != "OPEN" else classify(details[index], checks.get(index, []))
-    ) for index, pr in enumerate(prs)}
+            status = classify(item, state)
+        statuses[(pr["repo"].lower(), pr["number"])] = status
+    return statuses
 
 
 def error_detail(error):

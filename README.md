@@ -83,11 +83,11 @@ Rows show their status as well as a colour:
 | `ready` | Green | Ready to merge |
 | `merging` | Green | In the merge queue |
 | `draft` | Grey | Draft PR |
-| `checks` | Yellow | Required checks pending |
-| `blocked` | Red | Conflicts, an out-of-date branch (`BEHIND`), failing or stale required checks, an unmergeable queue entry, or another merge restriction (`BLOCKED`) not explained by pending checks or reviews |
+| `checks` | Yellow | Checks pending |
+| `blocked` | Red | Conflicts, an out-of-date branch (`BEHIND`), failing checks, an unmergeable queue entry, or another merge restriction (`BLOCKED`) not explained by pending checks or reviews |
 | `unknown` | Grey | Status unavailable or not yet classified |
 
-Draft takes precedence over other states. Queue membership takes precedence over ordinary checks and mergeability fields; an `UNMERGEABLE` queue entry is shown as blocked. Optional checks do not affect the colour.
+Draft takes precedence over other states. Queue membership takes precedence over ordinary checks and mergeability fields; an `UNMERGEABLE` queue entry is shown as blocked. The overall check state includes optional checks, so a PR may show blocked even when it can be merged.
 
 ## Worker setup
 
@@ -150,7 +150,7 @@ Only one worker can run at a time. It checks the first eight saved PRs per track
 
 Session start/resume and newly captured PRs trigger an immediate status refresh, and failed GitHub status requests are retried once.
 
-Colours reflect the most recent successful poll, not live data. If both attempts fail, the worker log includes the GitHub CLI error and affected rows become unknown; if the worker stops, the last status can become stale. The manual refresh and add commands also update visible PR statuses.
+Colours reflect the most recent successful poll, not live data. Status lookups run independently for each PR. If both attempts fail for a PR, the worker log identifies it and its row becomes unknown; other PRs can still update. If the worker stops, the last status can become stale. The manual refresh and add commands also update visible PR statuses.
 
 ## How it works
 

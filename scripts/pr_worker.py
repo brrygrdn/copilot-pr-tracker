@@ -25,6 +25,7 @@ class Tracker:
         self.lock = threading.RLock()
         self.queue_lock = threading.Lock()
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        self.status_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
         self.refresh_locks = {}
         self.jobs = {}
         self.event_retry = {}
@@ -55,6 +56,7 @@ class Tracker:
 
     def close(self):
         self.executor.shutdown(wait=True)
+        self.status_executor.shutdown(wait=True)
 
     def persist(self):
         pr_tracker.save_prs(self.bindings_path, list(self.bindings.values()))
@@ -170,6 +172,25 @@ class Tracker:
             except FileNotFoundError:
                 return False, False, ["Copilot session files are unavailable"]
 
+    def fetch_statuses(self, prs):
+        def fetch(pr):
+            return pr_status.fetch_statuses([pr], time.monotonic() + 10)
+
+        futures = [(pr, self.status_executor.submit(fetch, pr)) for pr in prs]
+        statuses, errors = {}, []
+        for pr, future in futures:
+            key = (pr["repo"].lower(), pr["number"])
+            try:
+                status = future.result()[key]
+                if status not in pr_tracker.STATUSES and status != "closed":
+                    raise ValueError("invalid PR status")
+                statuses[key] = status
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
+                message = f"status refresh failed for {pr['repo']}#{pr['number']}: {pr_status.error_detail(error)}"
+                errors.append(message)
+                print(f"copilot-pr-tracker: {message}", file=sys.stderr)
+        return statuses, errors
+
     def refresh_once(self, socket, pane, session):
         with self.lock:
             binding = self.lookup(socket, pane)
@@ -189,16 +210,18 @@ class Tracker:
                 refreshed = False
             if self.lookup(socket, pane) != binding:
                 return False, False, ["pane ownership changed"]
-            try:
-                statuses = pr_status.fetch_statuses(candidate[:pr_tracker.SLOTS], time.monotonic() + 10)
-                if "closed" in statuses.values():
+            statuses, status_errors = self.fetch_statuses(candidate[:pr_tracker.SLOTS])
+            if "closed" in statuses.values():
+                try:
                     candidate = pr_tracker.reconcile(candidate, time.monotonic() + pr_tracker.NETWORK_BUDGET)
-                    statuses = pr_status.fetch_statuses(candidate[:pr_tracker.SLOTS], time.monotonic() + 10)
-            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
-                errors.append(f"status refresh failed: {pr_status.error_detail(error)}")
-                print(f"copilot-pr-tracker: {errors[-1]}", file=sys.stderr)
-                statuses = {}
-                status_refreshed = False
+                except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
+                    errors.append(f"reconciliation failed: {pr_status.error_detail(error)}")
+                    print(f"copilot-pr-tracker: {errors[-1]}", file=sys.stderr)
+                    refreshed = False
+                else:
+                    statuses, status_errors = self.fetch_statuses(candidate[:pr_tracker.SLOTS])
+            errors.extend(status_errors)
+            status_refreshed = not status_errors
             candidate = [dict(pr) for pr in candidate]
             for pr in candidate[:pr_tracker.SLOTS]:
                 status = statuses.get((pr["repo"].lower(), pr["number"]), "unknown")

@@ -158,6 +158,44 @@ class OwnershipTests(unittest.TestCase):
         with pr_tracker.locked_store("session-1") as path:
             self.assertEqual(pr_tracker.load_prs(path)[0]["status"], "unknown")
 
+    def test_one_status_failure_does_not_block_other_prs(self):
+        event = self.event("session-1", 100)
+        prs = [{"repo": "a/b", "number": 1}, {"repo": "a/b", "number": 2}]
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, prs)
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+
+        def fetch(prs, deadline):
+            pr = prs[0]
+            if pr["number"] == 1:
+                raise TimeoutError("slow PR")
+            return {(pr["repo"], pr["number"]): "ready"}
+
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: prs), \
+             mock.patch.object(pr_status, "fetch_statuses", side_effect=fetch):
+            refreshed, status_refreshed, errors = self.worker.refresh(event["socket"], event["pane"], event["session"])
+        self.assertTrue(refreshed)
+        self.assertFalse(status_refreshed)
+        self.assertIn("a/b#1", " ".join(errors))
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual([pr["status"] for pr in pr_tracker.load_prs(path)], ["unknown", "ready"])
+        self.assertEqual([pr["status"] for pr in self.reports[-1][0]], ["unknown", "ready"])
+
+    def test_status_lookups_run_independently(self):
+        started = threading.Barrier(2)
+
+        def fetch(prs, deadline):
+            started.wait(timeout=5)
+            pr = prs[0]
+            return {(pr["repo"], pr["number"]): "ready"}
+
+        with mock.patch.object(pr_status, "fetch_statuses", side_effect=fetch):
+            statuses, errors = self.worker.fetch_statuses([
+                {"repo": "a/b", "number": 1}, {"repo": "a/b", "number": 2}])
+        self.assertEqual(statuses, {("a/b", 1): "ready", ("a/b", 2): "ready"})
+        self.assertEqual(errors, [])
+
     def test_closed_pr_promotes_and_refreshes_next_pr(self):
         event = self.event("session-1", 100)
         original = {"repo": "a/b", "number": 1}
@@ -172,6 +210,27 @@ class OwnershipTests(unittest.TestCase):
             self.assertEqual(self.worker.refresh(event["socket"], event["pane"], event["session"]), (True, True, []))
         with pr_tracker.locked_store("session-1") as path:
             self.assertEqual(pr_tracker.load_prs(path), [dict(promoted, status="checks")])
+
+    def test_closed_pr_reconciliation_failure_keeps_other_statuses(self):
+        event = self.event("session-1", 100)
+        prs = [{"repo": "a/b", "number": 1}, {"repo": "a/b", "number": 2}]
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, prs)
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+
+        def fetch(prs, deadline):
+            number = prs[0]["number"]
+            return {("a/b", number): "closed" if number == 1 else "checks"}
+
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=[prs, ValueError("offline")]), \
+             mock.patch.object(pr_status, "fetch_statuses", side_effect=fetch):
+            refreshed, status_refreshed, errors = self.worker.refresh(event["socket"], event["pane"], event["session"])
+        self.assertFalse(refreshed)
+        self.assertTrue(status_refreshed)
+        self.assertIn("offline", " ".join(errors))
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual([pr["status"] for pr in pr_tracker.load_prs(path)], ["unknown", "checks"])
 
     def test_changed_pr_list_discards_network_result(self):
         event = self.event("session-1", 100)
