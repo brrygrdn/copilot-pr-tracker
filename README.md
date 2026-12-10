@@ -84,10 +84,10 @@ Rows show their status as well as a colour:
 | `merging` | Green | In the merge queue |
 | `draft` | Grey | Draft PR |
 | `checks` | Yellow | Checks pending |
-| `blocked` | Red | Conflicts, an out-of-date branch (`BEHIND`), failing checks, an unmergeable queue entry, or another merge restriction (`BLOCKED`) not explained by pending checks or reviews |
+| `blocked` | Red | Conflicts, an out-of-date branch (`BEHIND`), failing required checks, an unmergeable queue entry, or another merge restriction (`BLOCKED`) not explained by pending checks or reviews |
 | `unknown` | Grey | Status unavailable or not yet classified |
 
-Draft takes precedence over other states. Queue membership takes precedence over ordinary checks and mergeability fields; an `UNMERGEABLE` queue entry is shown as blocked. The overall check state includes optional checks, so a PR may show blocked even when it can be merged.
+Draft takes precedence over other states. Queue membership takes precedence over ordinary checks and mergeability fields; an `UNMERGEABLE` queue entry is shown as blocked. When the overall check state fails, the tracker checks whether the failures are required. Pending optional checks can still make the overall state show `checks`.
 
 ## Worker setup
 

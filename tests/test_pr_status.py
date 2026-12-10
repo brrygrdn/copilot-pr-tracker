@@ -56,6 +56,64 @@ class ClassificationTests(unittest.TestCase):
 
 
 class StatusLookupTests(unittest.TestCase):
+    def test_failed_rollup_distinguishes_optional_and_required_checks(self):
+        pr = {**detail(mergeStateStatus="UNSTABLE"), "state": "OPEN", "commits": {"nodes": [
+            {"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}}
+        optional = {"__typename": "CheckRun", "isRequired": False, "status": "COMPLETED", "conclusion": "FAILURE"}
+        required = {"__typename": "CheckRun", "isRequired": True, "status": "COMPLETED", "conclusion": "FAILURE"}
+        pending = {"__typename": "StatusContext", "isRequired": True, "state": "PENDING"}
+        for checks, expected in (([optional], "ready"), ([optional, required], "blocked"),
+                                 ([optional, pending], "checks")):
+            page = {"nodes": checks, "pageInfo": {"hasNextPage": False, "endCursor": None}}
+            detailed = {"state": "OPEN", "headRefOid": "abc", "commits": {"nodes": [
+                {"commit": {"statusCheckRollup": {"contexts": page}}}]}}
+            with self.subTest(checks=checks), mock.patch.object(pr_status.pr_tracker, "gh_api", side_effect=[
+                {"data": {"p0": {"pullRequest": pr}}}, {"data": {"p0": {"pullRequest": detailed}}}
+            ]) as api:
+                result = pr_status.fetch_statuses([{"repo": "acme/app", "number": 1}], time.monotonic() + 10)
+                self.assertEqual(result, {("acme/app", 1): expected})
+                self.assertIn("isRequired(", api.call_args_list[1].args[0][-1])
+
+    def test_failed_rollup_checks_all_pages_and_rejects_head_changes(self):
+        pr = {**detail(), "state": "OPEN", "commits": {"nodes": [
+            {"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}}
+        optional = {"__typename": "StatusContext", "isRequired": False, "state": "FAILURE"}
+        required = {"__typename": "StatusContext", "isRequired": True, "state": "FAILURE"}
+
+        def page(head, nodes, more, cursor):
+            return {"data": {"p0": {"pullRequest": {"state": "OPEN", "headRefOid": head, "commits": {"nodes": [
+                {"commit": {"statusCheckRollup": {"contexts": {
+                    "nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": cursor}}}}}]}}}}}
+
+        first = {"data": {"p0": {"pullRequest": pr}}}
+        for head, expected in (("abc", "blocked"), ("changed", None)):
+            with self.subTest(head=head), mock.patch.object(pr_status.pr_tracker, "gh_api", side_effect=[
+                first, page("abc", [optional], True, "next"), page(head, [required], False, None)
+            ]) as api:
+                if expected:
+                    self.assertEqual(pr_status.fetch_statuses([{"repo": "acme/app", "number": 1}],
+                                                              time.monotonic() + 10), {("acme/app", 1): expected})
+                else:
+                    with self.assertRaisesRegex(ValueError, "head changed"):
+                        pr_status.fetch_statuses([{"repo": "acme/app", "number": 1}], time.monotonic() + 10)
+                self.assertIn('after:"next"', api.call_args.args[0][-1])
+
+    def test_incomplete_check_details_do_not_clear_a_failure(self):
+        pr = {**detail(), "state": "OPEN", "commits": {"nodes": [
+            {"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}}
+        for nodes, page_info in (
+                ([{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE"}],
+                 {"hasNextPage": False, "endCursor": None}),
+                ([], {"hasNextPage": True, "endCursor": None})):
+            detailed = {"state": "OPEN", "headRefOid": "abc", "commits": {"nodes": [
+                {"commit": {"statusCheckRollup": {"contexts": {"nodes": nodes, "pageInfo": page_info}}}}]}}
+            with self.subTest(nodes=nodes, page_info=page_info), mock.patch.object(
+                    pr_status.pr_tracker, "gh_api", side_effect=[
+                        {"data": {"p0": {"pullRequest": pr}}}, {"data": {"p0": {"pullRequest": detailed}}}
+                    ]):
+                with self.assertRaises(ValueError):
+                    pr_status.fetch_statuses([{"repo": "acme/app", "number": 1}], time.monotonic() + 10)
+
     def test_fetches_overall_state_without_enumerating_checks(self):
         pr = {**detail(), "state": "OPEN", "commits": {"nodes": [
             {"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}}
