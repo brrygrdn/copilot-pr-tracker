@@ -46,7 +46,9 @@ class OwnershipTests(unittest.TestCase):
     def test_start_owns_pane_even_if_herdr_session_id_is_stale(self):
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(self.event("new-session", 100))
-        self.assertEqual(self.worker.lookup("/tmp/herdr.sock", "w1:p1")["session"], "new-session")
+        binding = self.worker.lookup("/tmp/herdr.sock", "w1:p1")
+        self.assertEqual(binding["session"], "new-session")
+        self.assertEqual(binding["host"], "herdr")
         self.assertEqual(self.reports[-1][0], [])
 
     def test_start_and_resume_keep_cached_status_until_refresh(self):
@@ -106,6 +108,23 @@ class OwnershipTests(unittest.TestCase):
         restarted = pr_worker.Tracker()
         self.addCleanup(restarted.close)
         self.assertEqual(restarted.lookup("/tmp/herdr.sock", "w1:p1")["session"], "session-1")
+
+    def test_legacy_binding_without_host_defaults_to_herdr(self):
+        binding = {"session": "session-1", "socket": "/tmp/herdr.sock", "pane": "w1:p1",
+                   "timestamp": 100, "terminal": "terminal-1", "generation": "legacy"}
+        self.worker.bindings_path.write_text(json.dumps([binding]))
+        restarted = pr_worker.Tracker()
+        self.addCleanup(restarted.close)
+        self.assertEqual(restarted.lookup("/tmp/herdr.sock", "w1:p1")["host"], "herdr")
+        with mock.patch.object(restarted, "schedule"):
+            restarted.sweep()
+        self.assertEqual(self.reports[-1][1]["pane"], "w1:p1")
+
+    def test_unknown_binding_host_is_not_treated_as_herdr(self):
+        binding = {"host": "unknown", "session": "session-1", "socket": "/tmp/herdr.sock",
+                   "pane": "w1:p1", "timestamp": 100, "terminal": "terminal-1"}
+        with self.assertRaisesRegex(ValueError, "unsupported binding host"):
+            self.worker.adapter(binding)
 
     def test_capture_is_saved_without_an_active_pane_and_deduplicated(self):
         event = {"session": "old-session", "refs": [["a/b", 1], ["A/b", 1], ["a/b", 2]]}

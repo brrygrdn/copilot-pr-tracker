@@ -20,6 +20,24 @@ def pane_info(socket, pane):
     return json.loads(result.stdout)["result"]["pane"]
 
 
+class HerdrAdapter:
+    def inspect(self, binding):
+        return pane_info(binding["socket"], binding["pane"])
+
+    def publish(self, binding, prs):
+        pane = self.inspect(binding)
+        if pane.get("terminal_id") != binding["terminal"] or pane.get("agent") != "copilot":
+            return False
+        pr_tracker.report(prs, pane=binding["pane"], socket=binding["socket"])
+        return True
+
+    def clear(self, binding):
+        pr_tracker.report([], pane=binding["pane"], socket=binding["socket"])
+
+
+HERDR = HerdrAdapter()
+
+
 class Tracker:
     def __init__(self):
         self.lock = threading.RLock()
@@ -40,6 +58,8 @@ class Tracker:
             bindings = []
         if not isinstance(bindings, list):
             raise ValueError("invalid pane bindings")
+        for item in bindings:
+            item.setdefault("host", "herdr")
         self.bindings = {(item["socket"], item["pane"]): item for item in bindings}
         self.unavailable = set(self.bindings)
         for legacy in self.directory.parent.glob("*.json"):
@@ -66,12 +86,13 @@ class Tracker:
             binding = self.bindings.get((socket, pane))
             return dict(binding) if binding else None
 
+    def adapter(self, binding):
+        if binding.get("host", "herdr") == "herdr":
+            return HERDR
+        raise ValueError(f"unsupported binding host: {binding['host']}")
+
     def publish(self, binding, prs):
-        pane = pane_info(binding["socket"], binding["pane"])
-        if pane.get("terminal_id") != binding["terminal"] or pane.get("agent") != "copilot":
-            return False
-        pr_tracker.report(prs, pane=binding["pane"], socket=binding["socket"])
-        return True
+        return self.adapter(binding).publish(binding, prs)
 
     def try_publish(self, binding, prs):
         try:
@@ -93,11 +114,11 @@ class Tracker:
             old = self.bindings.get((socket, pane))
             if old and timestamp <= old["timestamp"]:
                 return
-            current = pane_info(socket, pane)
+            current = HERDR.inspect({"socket": socket, "pane": pane})
             terminal = current.get("terminal_id")
             if not isinstance(terminal, str) or not terminal or current.get("agent") != "copilot":
                 raise ValueError("pane is not yet a Copilot terminal")
-            binding = {"session": session, "socket": socket, "pane": pane, "timestamp": timestamp,
+            binding = {"host": "herdr", "session": session, "socket": socket, "pane": pane, "timestamp": timestamp,
                        "terminal": terminal, "generation": uuid.uuid4().hex}
             with pr_tracker.locked_store(session) as path:
                 prs = pr_tracker.load_prs(path)
@@ -263,7 +284,7 @@ class Tracker:
         with self.lock:
             for key, binding in list(self.bindings.items()):
                 try:
-                    pane = pane_info(*key)
+                    pane = self.adapter(binding).inspect(binding)
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
                     self.unavailable.add(key)
                     continue
@@ -286,7 +307,7 @@ class Tracker:
 
     def try_publish_empty(self, binding):
         try:
-            pr_tracker.report([], pane=binding["pane"], socket=binding["socket"])
+            self.adapter(binding).clear(binding)
             return True
         except (OSError, subprocess.SubprocessError, ValueError) as error:
             print(f"copilot-pr-tracker: could not clear pane: {pr_status.error_detail(error)}", file=sys.stderr)
@@ -300,7 +321,7 @@ class Tracker:
         if not binding:
             raise ValueError("the active pane is not tracked yet; wait for its start event or resume Copilot")
         if action == "lookup":
-            current = pane_info(socket, pane)
+            current = self.adapter(binding).inspect(binding)
             if current.get("terminal_id") != binding["terminal"] or current.get("agent") != "copilot":
                 raise ValueError("the active pane has changed")
             return binding
