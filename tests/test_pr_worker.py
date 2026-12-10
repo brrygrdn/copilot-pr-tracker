@@ -63,12 +63,12 @@ class OwnershipTests(unittest.TestCase):
             self.assertEqual(pr_tracker.load_prs(path), [cached])
         with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: prs), \
              mock.patch.object(pr_status, "fetch_statuses", return_value={("a/b", 1): "checks"}):
-            self.assertEqual(self.worker.refresh(event["socket"], event["pane"], event["session"]), (True, True, []))
+            self.assertEqual(self.worker.refresh(event["session"]), (True, True, []))
         with pr_tracker.locked_store("session-1") as path:
             self.assertEqual(pr_tracker.load_prs(path)[0]["status"], "checks")
         self.assertEqual(self.reports[-1][0][0]["status"], "checks")
 
-    def test_late_result_cannot_overwrite_replacement(self):
+    def test_late_result_is_saved_for_its_session_but_not_shown_in_replacement(self):
         entered, release = threading.Event(), threading.Event()
         with pr_tracker.locked_store("old-session") as path:
             pr_tracker.save_prs(path, [{"repo": "a/b", "number": 1, "title": "", "base": "", "head": ""}])
@@ -81,7 +81,7 @@ class OwnershipTests(unittest.TestCase):
         with mock.patch.object(self.worker, "schedule"), \
              mock.patch.object(pr_tracker, "reconcile", side_effect=reconcile):
             self.worker.start(self.event("old-session", 100))
-            job = threading.Thread(target=self.worker.refresh, args=("/tmp/herdr.sock", "w1:p1", "old-session"))
+            job = threading.Thread(target=self.worker.refresh, args=("old-session",))
             job.start()
             self.assertTrue(entered.wait(5))
             self.worker.start(self.event("new-session", 200))
@@ -91,7 +91,7 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(self.worker.lookup("/tmp/herdr.sock", "w1:p1")["session"], "new-session")
         self.assertEqual(self.reports[-1][0], [])
         with pr_tracker.locked_store("old-session") as path:
-            self.assertEqual(pr_tracker.load_prs(path)[0]["title"], "")
+            self.assertEqual(pr_tracker.load_prs(path)[0]["title"], "Old result")
 
     def test_late_end_does_not_clear_a_resumed_session(self):
         with mock.patch.object(self.worker, "schedule"):
@@ -152,7 +152,7 @@ class OwnershipTests(unittest.TestCase):
             self.worker.start(event)
         with mock.patch.object(pr_tracker, "reconcile", side_effect=ValueError("offline")), \
              mock.patch.object(pr_status, "fetch_statuses", side_effect=ValueError("offline")):
-            refreshed, status, errors = self.worker.refresh(event["socket"], event["pane"], event["session"])
+            refreshed, status, errors = self.worker.refresh(event["session"])
             self.assertEqual((refreshed, status), (False, False))
             self.assertIn("offline", " ".join(errors))
         with pr_tracker.locked_store("session-1") as path:
@@ -174,7 +174,7 @@ class OwnershipTests(unittest.TestCase):
 
         with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: prs), \
              mock.patch.object(pr_status, "fetch_statuses", side_effect=fetch):
-            refreshed, status_refreshed, errors = self.worker.refresh(event["socket"], event["pane"], event["session"])
+            refreshed, status_refreshed, errors = self.worker.refresh(event["session"])
         self.assertTrue(refreshed)
         self.assertFalse(status_refreshed)
         self.assertIn("a/b#1", " ".join(errors))
@@ -202,7 +202,7 @@ class OwnershipTests(unittest.TestCase):
 
         with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: prs), \
              mock.patch.object(pr_tracker, "gh_api", side_effect=gh_api):
-            refreshed, status_refreshed, errors = self.worker.refresh(event["socket"], event["pane"], event["session"])
+            refreshed, status_refreshed, errors = self.worker.refresh(event["session"])
         self.assertTrue(refreshed)
         self.assertFalse(status_refreshed)
         self.assertIn("checks timed out", " ".join(errors))
@@ -235,7 +235,7 @@ class OwnershipTests(unittest.TestCase):
         with mock.patch.object(pr_tracker, "reconcile", side_effect=[[original], [promoted]]), \
              mock.patch.object(pr_status, "fetch_statuses", side_effect=[
                  {("a/b", 1): "closed"}, {("a/b", 2): "checks"}]):
-            self.assertEqual(self.worker.refresh(event["socket"], event["pane"], event["session"]), (True, True, []))
+            self.assertEqual(self.worker.refresh(event["session"]), (True, True, []))
         with pr_tracker.locked_store("session-1") as path:
             self.assertEqual(pr_tracker.load_prs(path), [dict(promoted, status="checks")])
 
@@ -253,7 +253,7 @@ class OwnershipTests(unittest.TestCase):
 
         with mock.patch.object(pr_tracker, "reconcile", side_effect=[prs, ValueError("offline")]), \
              mock.patch.object(pr_status, "fetch_statuses", side_effect=fetch):
-            refreshed, status_refreshed, errors = self.worker.refresh(event["socket"], event["pane"], event["session"])
+            refreshed, status_refreshed, errors = self.worker.refresh(event["session"])
         self.assertFalse(refreshed)
         self.assertTrue(status_refreshed)
         self.assertIn("offline", " ".join(errors))
@@ -274,7 +274,7 @@ class OwnershipTests(unittest.TestCase):
 
         with mock.patch.object(pr_tracker, "reconcile", side_effect=capture), \
              mock.patch.object(pr_status, "fetch_statuses", return_value={}):
-            self.assertEqual(self.worker.refresh(event["socket"], event["pane"], event["session"]),
+            self.assertEqual(self.worker.refresh(event["session"]),
                              (False, False, ["PR list changed during refresh"]))
         with pr_tracker.locked_store("session-1") as path:
             prs = pr_tracker.load_prs(path)
@@ -314,21 +314,32 @@ class OwnershipTests(unittest.TestCase):
             self.worker.request({"action": "refresh", "socket": "/tmp/herdr.sock", "pane": "w1:p1",
                                  "session": "session-2"})
 
-    def test_terminal_replacement_rejects_stale_refresh(self):
+    def test_terminal_replacement_saves_session_but_skips_stale_pane(self):
         event = self.event("session-1", 100)
         with pr_tracker.locked_store("session-1") as path:
             pr_tracker.save_prs(path, [{"repo": "a/b", "number": 1}])
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(event)
+        reports = len(self.reports)
         with mock.patch.object(pr_tracker, "reconcile", return_value=[{"repo": "a/b", "number": 1,
                                                                          "title": "Changed"}]), \
              mock.patch.object(pr_status, "fetch_statuses", return_value={("a/b", 1): "ready"}), \
              mock.patch.object(pr_worker, "pane_info", return_value={"agent": "copilot",
                                                                       "terminal_id": "terminal-2"}):
-            self.assertEqual(self.worker.refresh(event["socket"], event["pane"], event["session"]),
-                             (False, False, ["pane ownership changed"]))
+            self.assertEqual(self.worker.refresh(event["session"]),
+                             (True, True, ["could not report PRs to Herdr pane w1:p1"]))
         with pr_tracker.locked_store("session-1") as path:
-            self.assertNotIn("title", pr_tracker.load_prs(path)[0])
+            self.assertEqual(pr_tracker.load_prs(path)[0]["title"], "Changed")
+        self.assertEqual(len(self.reports), reports)
+
+    def test_capture_schedules_one_refresh_for_a_session_in_two_panes(self):
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(self.event("session-1", 100))
+            self.worker.start(dict(self.event("session-1", 100), pane="w1:p2"))
+        with mock.patch.object(self.worker, "schedule") as schedule:
+            self.worker.capture({"session": "session-1", "refs": [["a/b", 1]]})
+        schedule.assert_called_once_with("session-1")
+        self.assertEqual([kwargs["pane"] for _, kwargs in self.reports[-2:]], ["w1:p1", "w1:p2"])
 
     def test_capture_during_refresh_schedules_a_fresh_result(self):
         event = self.event("session-1", 100)
