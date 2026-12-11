@@ -2,15 +2,15 @@
 
 ![Illustrative Herdr sidebar showing fictional pull requests and their statuses](images/agents-pane.png)
 
-Show pull requests created by a Copilot CLI session in the Herdr TUI Agents sidebar.
+See pull requests created by a Copilot CLI session in the Herdr TUI Agents sidebar or the Rex command palette.
 
 Stacks are listed base to tip, and merged or closed PRs drop out automatically.
 
 ## Requirements
 
-- macOS or Linux, Herdr TUI, Copilot CLI, Python 3, and the GitHub CLI (`gh`). This is for the Herdr TUI, not the separate Herdr desktop app.
+- Copilot CLI, Python 3, and the GitHub CLI (`gh`). Use Herdr TUI on macOS or Linux, or Rex on macOS. The separate Herdr desktop app is not supported.
 - `gh` authenticated to github.com with access to the repositories being tracked. Run `gh auth status` to check.
-- `open` (macOS) or `xdg-open` (Linux) for the optional keybinding.
+- `open` (macOS) or `xdg-open` (Linux) for the optional Herdr keybinding.
 
 Tested with Herdr TUI 0.9.5 and Copilot CLI 1.0.118. Install the plugin and dependencies on the machine running the Copilot session.
 
@@ -32,11 +32,11 @@ These commands act on the current Copilot session, identified by `COPILOT_AGENT_
 
 | Command | Behaviour |
 | --- | --- |
-| `/copilot-pr-tracker:refresh` | Refresh saved PRs, native stacks and visible PR statuses from GitHub, and update Herdr. |
+| `/copilot-pr-tracker:refresh` | Refresh saved PRs, native stacks and statuses from GitHub, and update the sidebar in Herdr. |
 | `/copilot-pr-tracker:add https://github.com/owner/repo/pull/123` | Save a PR manually, then refresh it and discover its native stack. Duplicates are ignored; merged/closed PRs are removed during reconciliation. |
 | `/copilot-pr-tracker:list` | Show every saved PR, including full titles and branches, without contacting GitHub. Not limited to the eight sidebar rows. |
 
-Refresh and add require a Herdr pane and a running worker. If the worker is stopped, add reports failure but queues the PR for when it restarts. If GitHub cannot be reached, an added PR remains saved, but the command reports that its refresh failed. Listing reads the saved data as-is; run refresh first if you need current GitHub data.
+Refresh and add require a Herdr pane or Rex block and a running worker. If the worker is stopped, add reports failure but queues the PR for when it restarts. If GitHub cannot be reached, an added PR remains saved, but the command reports that its refresh failed. Listing reads the saved data as-is; run refresh first if you need current GitHub data.
 
 ## Herdr setup
 
@@ -89,6 +89,25 @@ Rows show their status as well as a colour:
 | `unknown` | Grey | Status unavailable or not yet classified |
 
 Draft takes precedence over other states. Queue membership takes precedence over ordinary checks and mergeability fields; an `UNMERGEABLE` queue entry is shown as blocked. When the overall check state fails, the tracker checks whether the failures are required. Pending optional checks can still make the overall state show `checks`.
+
+## Rex setup
+
+Use the [worker setup](#worker-setup) below on the Mac that runs the Rex server and Copilot. The worker must be able to run `rex`. If it isn't on the worker's `PATH`, set `REX_BIN_PATH` in its LaunchAgent to the absolute path printed by `command -v rex` from a Rex terminal.
+
+Add the following to `~/.config/rex/init.lua`. Replace the paths with the installed plugin and Python 3 paths, and copy `REX_SERVER` from a terminal on the Mac's Rex server. Use the `unix:///...` endpoint, not the Tailscale address. The action and worker must use the same `COPILOT_HOME` and `XDG_STATE_HOME` as the hooks.
+
+```lua
+local plugin = "/absolute/path/to/installed-plugin"
+assert(loadfile(plugin .. "/rex/pr_tracker.lua"))({
+  python = "/absolute/path/to/python3",
+  script = plugin .. "/scripts/pr_tracker.py",
+  server = "unix:///absolute/path/to/server.sock",
+})
+```
+
+Run `rex config reload` and start or resume Copilot in a Rex terminal. Send a prompt if the session has not run yet. Focus that block and choose **Copilot PRs** to see the saved list or **Copilot PRs: Refresh** to request a background refresh. Reopen the list to see the latest saved data. The worker polls statuses for the first eight PRs; later entries may show `unknown`.
+
+The actions work with sessions hosted on the Mac, including when you view that Mac from Rex on iPhone. They do not support sessions hosted on another Rex server. Rex may show the picker on more than one device; selecting a PR opens it only on the device that invoked the action.
 
 ## Worker setup
 
@@ -145,7 +164,7 @@ WantedBy=default.target
 
 Run `systemctl --user daemon-reload` and `systemctl --user enable --now copilot-pr-tracker.service`. Ensure `gh` credentials are available to the service.
 
-Restart or resume each Copilot session so the worker learns its pane.
+Restart or resume each Copilot session so the worker learns its pane or block.
 
 Only one worker can run at a time. It checks the first eight saved PRs per tracked Copilot session. If a displayed PR closes or merges, it reconciles the stack and checks the newly visible PRs.
 
