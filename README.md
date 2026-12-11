@@ -107,6 +107,8 @@ assert(loadfile(plugin .. "/rex/pr_tracker.lua"))({
 
 Run `rex config reload` and start or resume Copilot in a Rex terminal. Send a prompt if the session has not run yet. Focus that block and choose **Copilot PRs** to see the saved list or **Copilot PRs: Refresh** to request a background refresh. Reopen the list to see the latest saved data. The worker polls statuses for the first eight PRs; later entries may show `unknown`.
 
+When a Copilot session starts or resumes, the worker opens **Copilot PRs** to the right of that block, using 20% of the split. If you close it, the worker can reopen it the next time it publishes PR data, such as after a capture or refresh. The panel closes when the worker detects Copilot has left the block. It shows up to eight PRs; on Mac, ⌘-click a row to open it. Use the picker for the full list or to open PRs on iPhone.
+
 The actions work with sessions hosted on the Mac, including when you view that Mac from Rex on iPhone. They do not support sessions hosted on another Rex server. Rex may show the picker on more than one device; selecting a PR opens it only on the device that invoked the action.
 
 ## Worker setup

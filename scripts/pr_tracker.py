@@ -29,6 +29,9 @@ REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_]*))")
 SLOTS = 8
 STATUSES = {"unknown", "review", "ready", "merging", "draft", "checks", "checks-unknown", "blocked"}
+STATUS_COLORS = {"review": "38;2;38;139;210", "ready": "38;2;133;153;0", "merging": "38;2;133;153;0",
+                 "draft": "38;2;131;148;150", "unknown": "38;2;131;148;150",
+                 "checks": "38;2;181;137;0", "checks-unknown": "38;2;181;137;0", "blocked": "38;2;220;50;47"}
 NETWORK_BUDGET = 20
 
 
@@ -443,9 +446,6 @@ def worker_request(request, timeout=150):
 
 def picker_box(index, pr, columns, color):
     status = pr.get("status", "unknown")
-    colors = {"review": "38;2;38;139;210", "ready": "38;2;133;153;0", "merging": "38;2;133;153;0",
-              "draft": "38;2;131;148;150", "unknown": "38;2;131;148;150",
-              "checks": "38;2;181;137;0", "checks-unknown": "38;2;181;137;0", "blocked": "38;2;220;50;47"}
     width = max(20, columns - 2)
     top = f"┌─ {index} " + "─" * max(0, width - len(str(index)) - 5) + "┐"
     bottom = "└" + "─" * (width - 2) + "┘"
@@ -464,7 +464,7 @@ def picker_box(index, pr, columns, color):
                 cells += size
             rows.append((row, cells))
     lines = [top] + [f"│ {row}{' ' * (width - 4 - cells)} │" for row, cells in rows] + [bottom]
-    return [f"\033[{colors[status]}m{line}\033[0m" for line in lines] if color else lines
+    return [f"\033[{STATUS_COLORS[status]}m{line}\033[0m" for line in lines] if color else lines
 
 
 def pick():

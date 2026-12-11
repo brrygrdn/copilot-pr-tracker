@@ -131,6 +131,8 @@ class Tracker:
             with pr_tracker.locked_store(session) as path:
                 prs = pr_tracker.load_prs(path)
             self.bindings[(socket, pane)] = binding
+            if host == "rex":
+                self.try_publish(binding, prs)
             try:
                 self.persist()
             except OSError:
@@ -139,7 +141,8 @@ class Tracker:
                 else:
                     del self.bindings[(socket, pane)]
                 raise
-            self.try_publish(binding, prs)
+            if host != "rex":
+                self.try_publish(binding, prs)
             self.schedule(session)
 
     def end(self, event):
@@ -309,7 +312,8 @@ class Tracker:
                     self.unavailable.add(key)
                     continue
                 if pane.get("terminal_id") != binding["terminal"] or pane.get("agent") != "copilot":
-                    if pane.get("terminal_id") == binding["terminal"] and not pane.get("agent"):
+                    if (binding.get("host") == "rex"
+                            or pane.get("terminal_id") == binding["terminal"] and not pane.get("agent")):
                         if not self.try_publish_empty(binding):
                             continue
                     del self.bindings[key]
