@@ -19,7 +19,7 @@ def location(server, block):
 
 def process_identity(pid):
     result = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True,
-                            timeout=2, env=dict(os.environ, LC_ALL="C"))
+                            timeout=2, env=dict(os.environ, LC_ALL="C", TZ="UTC"))
     started = result.stdout.strip()
     return f"{pid}:{started}" if result.returncode == 0 and started else None
 

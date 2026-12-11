@@ -181,6 +181,13 @@ class OwnershipTests(unittest.TestCase):
              mock.patch.object(pr_rex, "process_identity", return_value="42:start"):
             self.assertEqual(pr_worker.REX.inspect(target), {"agent": "copilot", "terminal_id": "42:start"})
 
+    def test_rex_process_identity_is_stable_across_timezones(self):
+        with mock.patch.dict(os.environ, {"TZ": "UTC"}):
+            utc_identity = pr_rex.process_identity(os.getpid())
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Tokyo"}):
+            tokyo_identity = pr_rex.process_identity(os.getpid())
+        self.assertEqual(utc_identity, tokyo_identity)
+
     def test_rex_picker_validates_the_binding_and_selected_pr_again(self):
         target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")
         event = dict(target, session="session-1", timestamp=100, owner="42:start")
