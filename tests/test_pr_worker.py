@@ -333,6 +333,39 @@ class OwnershipTests(unittest.TestCase):
             self.worker.request({"action": "refresh", "socket": "/tmp/herdr.sock", "pane": "w1:p1",
                                  "session": "session-2"})
 
+    def test_refresh_request_fails_if_requesting_pane_is_not_updated(self):
+        for failure in ("replacement", "resume", "terminal", "write"):
+            with self.subTest(failure=failure):
+                event = self.event("session-1", 100)
+                self.worker.bindings.clear()
+                with pr_tracker.locked_store("session-1") as path:
+                    pr_tracker.save_prs(path, [{"repo": "a/b", "number": 1}])
+                with mock.patch.object(self.worker, "schedule"):
+                    self.worker.start(event)
+
+                def reconcile(prs, deadline):
+                    if failure in ("replacement", "resume"):
+                        session = "new-session" if failure == "replacement" else "session-1"
+                        with mock.patch.object(self.worker, "schedule"):
+                            self.worker.start(self.event(session, 200))
+                    return [dict(prs[0], title="Refreshed")]
+
+                with mock.patch.object(pr_tracker, "reconcile", side_effect=reconcile), \
+                     mock.patch.object(pr_status, "fetch_statuses", return_value={("a/b", 1): "ready"}), \
+                     mock.patch.object(pr_worker, "pane_info", return_value={
+                         "agent": "copilot",
+                         "terminal_id": "terminal-2" if failure == "terminal" else "terminal-1",
+                     }), \
+                     mock.patch.object(pr_tracker, "report",
+                                       side_effect=OSError("write failed") if failure == "write" else None):
+                    result = self.worker.request(dict(event, action="refresh"))
+                self.assertFalse(result["refreshed"])
+                self.assertFalse(result["statusRefreshed"])
+                self.assertTrue(result["errors"])
+                self.assertEqual(result["prs"][0]["title"], "Refreshed")
+                with pr_tracker.locked_store("session-1") as path:
+                    self.assertEqual(pr_tracker.load_prs(path)[0]["status"], "ready")
+
     def test_terminal_replacement_saves_session_but_skips_stale_pane(self):
         event = self.event("session-1", 100)
         with pr_tracker.locked_store("session-1") as path:
@@ -346,7 +379,7 @@ class OwnershipTests(unittest.TestCase):
              mock.patch.object(pr_worker, "pane_info", return_value={"agent": "copilot",
                                                                       "terminal_id": "terminal-2"}):
             self.assertEqual(self.worker.refresh(event["session"]),
-                             (True, True, ["could not report PRs to Herdr pane w1:p1"]))
+                             (False, False, ["could not report PRs to Herdr pane w1:p1"]))
         with pr_tracker.locked_store("session-1") as path:
             self.assertEqual(pr_tracker.load_prs(path)[0]["title"], "Changed")
         self.assertEqual(len(self.reports), reports)

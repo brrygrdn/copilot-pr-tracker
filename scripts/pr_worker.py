@@ -185,12 +185,12 @@ class Tracker:
 
         self.executor.submit(run)
 
-    def refresh(self, session):
+    def refresh(self, session, requesting_binding=None):
         with self.lock:
             session_lock = self.refresh_locks.setdefault(session, threading.Lock())
         with session_lock:
             try:
-                return self.refresh_once(session)
+                return self.refresh_once(session, requesting_binding)
             except FileNotFoundError:
                 return False, False, ["Copilot session files are unavailable"]
 
@@ -215,7 +215,7 @@ class Tracker:
                 print(f"copilot-pr-tracker: {message}", file=sys.stderr)
         return statuses, errors
 
-    def refresh_once(self, session):
+    def refresh_once(self, session, requesting_binding=None):
         with self.lock:
             with pr_tracker.locked_store(session) as path:
                 snapshot = pr_tracker.load_prs(path)
@@ -251,9 +251,17 @@ class Tracker:
                     return False, False, ["PR list changed during refresh"]
                 if candidate != snapshot:
                     pr_tracker.save_prs(path, candidate)
+            requester_updated = requesting_binding is None
             for binding in [dict(b) for b in self.bindings.values() if b["session"] == session]:
-                if not self.try_publish(binding, candidate):
+                published = self.try_publish(binding, candidate)
+                if binding == requesting_binding:
+                    requester_updated = published
+                if not published:
                     errors.append(f"could not report PRs to Herdr pane {binding['pane']}")
+                    refreshed = status_refreshed = False
+            if not requester_updated:
+                errors.append("the requesting pane was not updated")
+                refreshed = status_refreshed = False
         return refreshed, status_refreshed, errors
 
     def drain(self):
@@ -330,7 +338,7 @@ class Tracker:
             raise ValueError("the pane belongs to a different Copilot session")
         if action != "refresh":
             raise ValueError("invalid command")
-        refreshed, status_refreshed, errors = self.refresh(session)
+        refreshed, status_refreshed, errors = self.refresh(session, requesting_binding=binding)
         with pr_tracker.locked_store(session) as path:
             prs = pr_tracker.load_prs(path)
         return {"sessionId": session, "refreshed": refreshed, "statusRefreshed": status_refreshed,
