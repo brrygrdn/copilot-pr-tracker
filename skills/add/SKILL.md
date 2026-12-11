@@ -1,6 +1,6 @@
 ---
 name: add
-description: Manually track a GitHub PR and its native stack in this Copilot session's Herdr list.
+description: Manually track a GitHub PR and its native stack in this Copilot session's list.
 disable-model-invocation: true
 ---
 
@@ -8,6 +8,6 @@ The user must supply exactly one PR URL in the form `https://github.com/owner/re
 
 Resolve `../../scripts/pr_tracker.py` relative to this skill's base directory, not the working directory. Run it with Python 3, the `add` argument, and the URL as one safely quoted argument. Quote the resolved script path.
 
-The script uses `COPILOT_AGENT_SESSION_ID` to identify this session. Do not guess a session ID or use another session's file. It requires a Herdr pane.
+The script uses `COPILOT_AGENT_SESSION_ID` to identify this session. Do not guess a session ID or use another session's file. It requires a Herdr pane or a Rex block.
 
 The PR is queued for the worker before reconciliation, which discovers open native stack members, removes merged/closed PRs, and deduplicates entries. Read the JSON output and stderr. Confirm whether the requested PR remains tracked; do not claim a merged/closed PR was retained. Report if either `refreshed` or `statusRefreshed` is false. If the worker is unavailable, explain that the PR was queued and may not yet be saved. On any other failure, report it without claiming success. Do not edit the state file directly.

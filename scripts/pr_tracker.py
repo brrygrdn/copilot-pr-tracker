@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+import pr_rex
+
 
 PR_URL = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)/?"
@@ -27,6 +29,9 @@ REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_]*))")
 SLOTS = 8
 STATUSES = {"unknown", "review", "ready", "merging", "draft", "checks", "checks-unknown", "blocked"}
+STATUS_COLORS = {"review": "38;2;38;139;210", "ready": "38;2;133;153;0", "merging": "38;2;133;153;0",
+                 "draft": "38;2;131;148;150", "unknown": "38;2;131;148;150",
+                 "checks": "38;2;181;137;0", "checks-unknown": "38;2;181;137;0", "blocked": "38;2;220;50;47"}
 NETWORK_BUDGET = 20
 
 
@@ -365,9 +370,19 @@ def reconcile(prs, deadline):
     return [pr for group in sorted(components, key=age) for pr in group]
 
 
-def handle_event(event, payload):
+def current_location():
     pane, socket_path = os.environ.get("HERDR_PANE_ID"), os.environ.get("HERDR_SOCKET_PATH")
-    if os.environ.get("HERDR_ENV") != "1" or not pane or not socket_path:
+    if os.environ.get("HERDR_ENV") == "1" and pane and socket_path:
+        return {"host": "herdr", "socket": socket_path, "pane": pane}
+    block, server = os.environ.get("REX_BLOCK"), os.environ.get("REX_SERVER")
+    if block and server:
+        return pr_rex.location(server, block)
+    return None
+
+
+def handle_event(event, payload):
+    target = current_location()
+    if not target:
         return
     session = payload.get("sessionId")
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
@@ -382,17 +397,26 @@ def handle_event(event, payload):
         return
     if event not in {"post-tool", "session-start", "session-end"}:
         raise ValueError("invalid event")
-    enqueue_event(event, session, timestamp, pane, socket_path, refs)
+    owner = None
+    if target["host"] == "rex" and event == "session-start":
+        current = pr_rex.RexAdapter().inspect(target)
+        owner = current.get("terminal_id")
+        if current.get("agent") != "copilot" or not owner:
+            raise ValueError("could not identify the Copilot process in Rex")
+    enqueue_event(event, session, timestamp, target["pane"], target["socket"], refs,
+                  host=target["host"], owner=owner)
 
 
-def enqueue_event(event, session, timestamp, pane, socket_path, refs):
+def enqueue_event(event, session, timestamp, pane, socket_path, refs, *, host="herdr", owner=None):
     queue = store_dir() / "worker" / "events"
     queue.mkdir(mode=0o700, parents=True, exist_ok=True)
     queue.parent.parent.chmod(0o700)
     queue.parent.chmod(0o700)
     queue.chmod(0o700)
-    data = {"event": event, "session": session, "timestamp": timestamp,
+    data = {"event": event, "host": host, "session": session, "timestamp": timestamp,
             "pane": pane, "socket": socket_path, "refs": refs}
+    if owner:
+        data["owner"] = owner
     name = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=queue, delete=False) as output:
@@ -422,9 +446,6 @@ def worker_request(request, timeout=150):
 
 def picker_box(index, pr, columns, color):
     status = pr.get("status", "unknown")
-    colors = {"review": "38;2;38;139;210", "ready": "38;2;133;153;0", "merging": "38;2;133;153;0",
-              "draft": "38;2;131;148;150", "unknown": "38;2;131;148;150",
-              "checks": "38;2;181;137;0", "checks-unknown": "38;2;181;137;0", "blocked": "38;2;220;50;47"}
     width = max(20, columns - 2)
     top = f"┌─ {index} " + "─" * max(0, width - len(str(index)) - 5) + "┐"
     bottom = "└" + "─" * (width - 2) + "┘"
@@ -443,7 +464,7 @@ def picker_box(index, pr, columns, color):
                 cells += size
             rows.append((row, cells))
     lines = [top] + [f"│ {row}{' ' * (width - 4 - cells)} │" for row, cells in rows] + [bottom]
-    return [f"\033[{colors[status]}m{line}\033[0m" for line in lines] if color else lines
+    return [f"\033[{STATUS_COLORS[status]}m{line}\033[0m" for line in lines] if color else lines
 
 
 def pick():
@@ -516,10 +537,17 @@ def pick():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Track this Copilot session's PRs in Herdr.")
+    parser = argparse.ArgumentParser(description="Track this Copilot session's PRs in Herdr or Rex.")
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("session-start", "session-end", "post-tool", "refresh", "list", "pick"):
         commands.add_parser(command)
+    for command in ("rex-list", "rex-refresh", "rex-validate"):
+        subcommand = commands.add_parser(command)
+        subcommand.add_argument("server")
+        subcommand.add_argument("block")
+        if command == "rex-validate":
+            subcommand.add_argument("generation")
+            subcommand.add_argument("url")
     commands.add_parser("add").add_argument("url", help="https://github.com/owner/repo/pull/123")
     args = parser.parse_args(argv)
     hook = args.command in {"session-start", "session-end", "post-tool"}
@@ -529,6 +557,12 @@ def main(argv=None):
             return 0
         if args.command == "pick":
             return pick()
+        if args.command in {"rex-list", "rex-refresh", "rex-validate"}:
+            request = dict(pr_rex.location(args.server, args.block), action=args.command)
+            if args.command == "rex-validate":
+                request.update(generation=args.generation, url=args.url)
+            print(json.dumps(worker_request(request, timeout=8)))
+            return 0
 
         session = os.environ.get("COPILOT_AGENT_SESSION_ID")
         if not session:
@@ -537,23 +571,20 @@ def main(argv=None):
             raise ValueError("invalid session ID")
         result = {"sessionId": session}
         if args.command != "list":
-            if os.environ.get("HERDR_ENV") != "1" or not os.environ.get("HERDR_PANE_ID"):
-                raise ValueError("run this command inside a Herdr pane")
+            target = current_location()
+            if not target:
+                raise ValueError("run this command inside a Herdr pane or Rex block")
             refs = []
             if args.command == "add":
                 ref = parse_pr_url(args.url)
                 if not ref:
                     raise ValueError("expected a github.com PR URL: https://github.com/owner/repo/pull/123")
                 refs.append(ref)
-                socket_path = os.environ.get("HERDR_SOCKET_PATH")
-                if not socket_path:
-                    raise ValueError("HERDR_SOCKET_PATH is not set")
                 enqueue_event("post-tool", session, time.time_ns() // 1_000_000,
-                              os.environ["HERDR_PANE_ID"], socket_path, refs)
+                              target["pane"], target["socket"], refs, host=target["host"])
             try:
-                result = worker_request({"action": "refresh", "session": session,
-                                         "pane": os.environ["HERDR_PANE_ID"],
-                                         "socket": os.environ.get("HERDR_SOCKET_PATH")})
+                result = worker_request(dict(target, action="refresh", session=session))
+                result["host"] = target["host"]
             except ValueError as error:
                 if refs:
                     raise ValueError(f"{error}; the PR was queued for the worker") from error
