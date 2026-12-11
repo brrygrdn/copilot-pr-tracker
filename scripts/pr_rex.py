@@ -79,7 +79,7 @@ class RexAdapter:
             return session, panel
         command = [sys.executable, str(Path(__file__).with_name("pr_panel.py")), str(state_path)]
         ratio = 0.8
-        result = self.api(binding, "session.new_split", {
+        self.api(binding, "session.new_split", {
             "anchor_id": binding["pane"],
             "direction": "horizontal",
             "side": "after",
@@ -91,10 +91,9 @@ class RexAdapter:
                 "options": {"shell": "none", "command": command},
             }},
         }, session=session)
-        panels = result.get("block_ids") or []
-        if not panels or not isinstance(panels[0], str):
-            raise ValueError("Rex did not return the new PR panel block")
-        panel = panels[0]
+        panel = self.panel_block(binding, session, label)
+        if not panel:
+            raise ValueError("could not find the new Rex PR panel block")
         # Rex can open the split at 50/50 despite the requested ratio.
         self.api(binding, "session.resize_pane", {
             "direction": "horizontal",

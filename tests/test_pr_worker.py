@@ -189,14 +189,17 @@ class OwnershipTests(unittest.TestCase):
         binding = {**target, "session": "session-1"}
         label = pr_worker.REX.panel_path(binding)[1]
         view = {"windows": [{"layers": [{"blocks": []}]}]}
+        panel_view = {"windows": [{"layers": [{"blocks": [{
+            "block_id": "block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "label": label,
+        }]}]}]}
         with mock.patch.object(pr_worker.REX, "api", side_effect=[
                 {"results": [{"status": "resolved", "target": {
                     "kind": "session", "session_id": "session:12345678-1234-1234-1234-123456789abc"}}]},
                 view,
-                {"block_ids": ["block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"]},
                 {"revision": 42},
-                {"windows": [{"layers": [{"blocks": [{"block_id": "block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-                                                        "label": label}]}]}]},
+                panel_view,
+                {"revision": 43},
+                panel_view,
         ]) as api:
             self.assertTrue(pr_worker.REX.publish(binding, [
                 {"repo": "a/b", "number": 1, "status": "ready"},
@@ -213,13 +216,15 @@ class OwnershipTests(unittest.TestCase):
         self.assertFalse(args["focus"])
         self.assertEqual(args["layout"]["block"]["label"].split(" [", 1)[0], "Copilot PRs")
         self.assertIn("pr_panel.py", args["layout"]["block"]["options"]["command"][1])
-        self.assertEqual(api.call_args_list[3], mock.call(binding, "session.resize_pane", {
+        self.assertEqual(api.call_args_list[3], mock.call(binding, "session.view", {},
+                                                       session="session:12345678-1234-1234-1234-123456789abc"))
+        self.assertEqual(api.call_args_list[4], mock.call(binding, "session.resize_pane", {
             "direction": "horizontal",
             "before_block_id": target["pane"],
             "after_block_id": "block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
             "ratio": 0.8,
         }, session="session:12345678-1234-1234-1234-123456789abc"))
-        self.assertEqual(api.call_count, 5)
+        self.assertEqual(api.call_count, 6)
         self.assertEqual(binding["rex_session"], "session:12345678-1234-1234-1234-123456789abc")
         self.assertEqual(binding["panel"], "block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
         path, _ = pr_worker.REX.panel_path(binding)
