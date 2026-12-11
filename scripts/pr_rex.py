@@ -24,24 +24,6 @@ def process_identity(pid):
     return f"{pid}:{started}" if result.returncode == 0 and started else None
 
 
-def hook_owner():
-    result = subprocess.run(["ps", "-ax", "-o", "pid=,ppid=,comm="], capture_output=True, text=True,
-                            check=True, timeout=2)
-    processes = {}
-    for line in result.stdout.splitlines():
-        fields = line.split(maxsplit=2)
-        if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
-            pid, parent, command = fields
-            processes[int(pid)] = (int(parent), command)
-    pid = os.getppid()
-    while pid in processes:
-        parent, command = processes.pop(pid)
-        if os.path.basename(command) == "copilot":
-            return process_identity(pid)
-        pid = parent
-    return None
-
-
 class RexAdapter:
     def inspect(self, binding):
         target = location(binding["socket"], binding["pane"])

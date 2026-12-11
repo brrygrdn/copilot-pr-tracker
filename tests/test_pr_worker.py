@@ -153,16 +153,18 @@ class OwnershipTests(unittest.TestCase):
         server = "unix:///tmp/rex/server.sock"
         canonical = pr_rex.location(server, block)["socket"]
         payload = {"sessionId": "session-1", "timestamp": 100}
-        with mock.patch.dict(os.environ, {"REX_BLOCK": block, "REX_SERVER": server}, clear=True), \
-             mock.patch.object(pr_tracker, "store_dir", return_value=self.worker.directory.parent), \
-             mock.patch.object(pr_rex, "hook_owner", return_value="42:start"):
-            pr_tracker.handle_event("session-start", payload)
-            pr_tracker.handle_event("session-start", dict(payload, timestamp=200, sessionId="new-session"))
-        with mock.patch.object(pr_worker.REX, "inspect", side_effect=[
+        with mock.patch.object(pr_rex.RexAdapter, "inspect", side_effect=[
+                {"agent": "copilot", "terminal_id": "42:start"},
+                {"agent": "copilot", "terminal_id": "42:start"},
                 {"agent": "copilot", "terminal_id": "42:start"},
                 {"agent": "copilot", "terminal_id": "43:start"},
-        ]), mock.patch.object(self.worker, "schedule") as schedule:
-            self.worker.drain()
+        ]):
+            with mock.patch.dict(os.environ, {"REX_BLOCK": block, "REX_SERVER": server}, clear=True), \
+                 mock.patch.object(pr_tracker, "store_dir", return_value=self.worker.directory.parent):
+                pr_tracker.handle_event("session-start", payload)
+                pr_tracker.handle_event("session-start", dict(payload, timestamp=200, sessionId="new-session"))
+            with mock.patch.object(self.worker, "schedule") as schedule:
+                self.worker.drain()
         binding = self.worker.lookup(canonical, block)
         self.assertEqual((binding["host"], binding["session"]), ("rex", "session-1"))
         schedule.assert_called_once_with("session-1")

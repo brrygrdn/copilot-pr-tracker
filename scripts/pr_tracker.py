@@ -396,8 +396,9 @@ def handle_event(event, payload):
         raise ValueError("invalid event")
     owner = None
     if target["host"] == "rex" and event == "session-start":
-        owner = pr_rex.hook_owner()
-        if not owner:
+        current = pr_rex.RexAdapter().inspect(target)
+        owner = current.get("terminal_id")
+        if current.get("agent") != "copilot" or not owner:
             raise ValueError("could not identify the Copilot process in Rex")
     enqueue_event(event, session, timestamp, target["pane"], target["socket"], refs,
                   host=target["host"], owner=owner)
