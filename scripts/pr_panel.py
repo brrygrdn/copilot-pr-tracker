@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from pr_tracker import REPOSITORY, STATUS_COLORS
+from pr_tracker import REPOSITORY, STATUS_COLORS, session_dir
 
 
 def clean(value):
@@ -48,14 +48,29 @@ def render(prs, width):
     return lines
 
 
-def read_prs(path):
+def title(session):
     try:
-        prs = json.loads(path.read_text(encoding="utf-8"))
+        text = (session_dir(session) / "workspace.yaml").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return "Copilot PRs"
+    match = re.search(r"^name:[ \t]*(.*?)[ \t]*$", text, re.MULTILINE)
+    name = match[1] if match else ""
+    if len(name) > 1 and name[0] == name[-1] == "'":
+        name = name[1:-1].replace("''", "'")
+    elif len(name) > 1 and name[0] == name[-1] == '"':
+        name = name[1:-1]
+    name = clean(name)
+    return f"Copilot PRs: {name}" if name else "Copilot PRs"
+
+
+def read_state(path):
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return []
-    if not isinstance(prs, list):
-        raise ValueError("PR cache must be a list")
-    return prs
+        return None, []
+    if not isinstance(state, dict) or not isinstance(state.get("prs"), list):
+        raise ValueError("invalid PR panel state")
+    return state.get("session"), state["prs"]
 
 
 def run(path):
@@ -66,13 +81,15 @@ def run(path):
             try:
                 stat = path.stat()
                 signature = stat.st_mtime_ns, stat.st_size
-                prs = read_prs(path)
+                session, prs = read_state(path)
             except FileNotFoundError:
-                signature, prs = None, []
+                signature, session, prs = None, None, []
             size = shutil.get_terminal_size((80, 24))
-            state = signature, size.columns, size.lines, prs
+            heading = title(session)
+            state = signature, size.columns, size.lines, prs, heading
             if state != previous:
-                text = "\x1b[?25l\x1b[2J\x1b[H" + "\n".join(render(prs, size.columns)) + "\x1b[J"
+                text = (f"\x1b]2;{heading}\x1b\\\x1b[?25l\x1b[2J\x1b[H"
+                        + "\n".join(render(prs, size.columns)) + "\x1b[J")
                 sys.stdout.write(text)
                 sys.stdout.flush()
                 previous = state

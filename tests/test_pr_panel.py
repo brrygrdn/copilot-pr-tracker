@@ -1,12 +1,23 @@
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import pr_panel
 
 
 class PanelTests(unittest.TestCase):
+    def test_title_uses_the_copilot_session_name(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"COPILOT_HOME": home}):
+            workspace = Path(home) / "session-state" / "session-1" / "workspace.yaml"
+            workspace.parent.mkdir(parents=True)
+            workspace.write_text("id: session-1\nname: 'Batch: it''s \x1b]0;x\x07done'\nuser_named: true\n")
+            self.assertEqual(pr_panel.title("session-1"), "Copilot PRs: Batch: it's ]0;xdone")
+            self.assertEqual(pr_panel.title("missing"), "Copilot PRs")
+
     def test_renders_pr_status_and_sanitizes_terminal_control_characters(self):
         lines = pr_panel.render([{
             "repo": "acme/app",

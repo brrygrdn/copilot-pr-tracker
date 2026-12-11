@@ -228,7 +228,9 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(binding["rex_session"], "session:12345678-1234-1234-1234-123456789abc")
         self.assertEqual(binding["panel"], "block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
         path, _ = pr_worker.REX.panel_path(binding)
-        self.assertEqual(json.loads(path.read_text())[0]["status"], "checks")
+        panel_state = json.loads(path.read_text())
+        self.assertEqual(panel_state["session"], "session-1")
+        self.assertEqual(panel_state["prs"][0]["status"], "checks")
 
     def test_rex_panel_is_closed_when_the_copilot_process_leaves_its_block(self):
         target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")

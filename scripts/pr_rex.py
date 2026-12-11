@@ -132,7 +132,7 @@ class RexAdapter:
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=state_path.parent,
                                                  delete=False) as output:
                     name = output.name
-                    json.dump(prs, output)
+                    json.dump({"session": binding["session"], "prs": prs}, output)
                     output.write("\n")
                 os.replace(name, state_path)
             finally:
