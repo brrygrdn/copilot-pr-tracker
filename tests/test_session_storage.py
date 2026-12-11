@@ -110,7 +110,7 @@ class SessionStorageTests(unittest.TestCase):
 
             with mock.patch.object(pr_tracker, "reconcile", side_effect=deleted), \
                  mock.patch("pr_status.fetch_statuses", return_value={}):
-                result = worker.refresh("/tmp/herdr.sock", "p1", "session-1")
+                result = worker.refresh("session-1")
             self.assertEqual(result[:2], (False, False))
             self.assertFalse(self.session.exists())
             report.assert_not_called()

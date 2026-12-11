@@ -147,7 +147,7 @@ Run `systemctl --user daemon-reload` and `systemctl --user enable --now copilot-
 
 Restart or resume each Copilot session so the worker learns its pane.
 
-Only one worker can run at a time. It checks the first eight saved PRs per tracked pane. If a displayed PR closes or merges, it reconciles the stack and checks the newly visible PRs.
+Only one worker can run at a time. It checks the first eight saved PRs per tracked Copilot session. If a displayed PR closes or merges, it reconciles the stack and checks the newly visible PRs.
 
 Session start/resume and newly captured PRs trigger an immediate status refresh, and failed GitHub status requests are retried once.
 
@@ -168,7 +168,7 @@ On session start or resume, after a new PR is recorded, and when a manual refres
 - Titles and base/head branches are refreshed. PRs outside a native stack are ordered by branch.
 - Stacks and individual PRs are ordered by the oldest open PR's creation time, with repository and PR number breaking ties. A stack remains base-to-tip.
 
-Reconciliation is all-or-nothing. If a required lookup fails, times out or returns unexpected data, the saved membership is retained and the next refresh tries again. A newly created PR is saved before any network call. If a capture changes the list or a start event replaces the pane's mapping during a refresh, the stale result is discarded. The worker also checks the terminal before reporting. Herdr does not offer an atomic occupant check and metadata update, so a pane change between that check and the write can briefly show stale rows; the next start event corrects them.
+Reconciliation is all-or-nothing. If a required lookup fails, times out or returns unexpected data, the saved membership is retained and the next refresh tries again. A newly created PR is saved before any network call. If a capture changes the list during a refresh, its stale result is discarded. A pane mapping change does not discard the refreshed session list, but the result is only reported to current bindings for that session. The worker also checks the terminal before reporting. Herdr does not offer an atomic occupant check and metadata update, so a pane change between that check and the write can briefly show stale rows; the next start event corrects them.
 
 Each PR list is stored in `${COPILOT_HOME:-$HOME/.copilot}/session-state/<session-id>/files/copilot-pr-tracker.json`, so deleting the local Copilot session also removes its list. A queued event for a missing session is retried rather than recreating the session directory.
 

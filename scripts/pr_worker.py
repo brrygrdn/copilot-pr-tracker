@@ -20,6 +20,24 @@ def pane_info(socket, pane):
     return json.loads(result.stdout)["result"]["pane"]
 
 
+class HerdrAdapter:
+    def inspect(self, binding):
+        return pane_info(binding["socket"], binding["pane"])
+
+    def publish(self, binding, prs):
+        pane = self.inspect(binding)
+        if pane.get("terminal_id") != binding["terminal"] or pane.get("agent") != "copilot":
+            return False
+        pr_tracker.report(prs, pane=binding["pane"], socket=binding["socket"])
+        return True
+
+    def clear(self, binding):
+        pr_tracker.report([], pane=binding["pane"], socket=binding["socket"])
+
+
+HERDR = HerdrAdapter()
+
+
 class Tracker:
     def __init__(self):
         self.lock = threading.RLock()
@@ -40,6 +58,8 @@ class Tracker:
             bindings = []
         if not isinstance(bindings, list):
             raise ValueError("invalid pane bindings")
+        for item in bindings:
+            item.setdefault("host", "herdr")
         self.bindings = {(item["socket"], item["pane"]): item for item in bindings}
         self.unavailable = set(self.bindings)
         for legacy in self.directory.parent.glob("*.json"):
@@ -66,12 +86,13 @@ class Tracker:
             binding = self.bindings.get((socket, pane))
             return dict(binding) if binding else None
 
+    def adapter(self, binding):
+        if binding.get("host", "herdr") == "herdr":
+            return HERDR
+        raise ValueError(f"unsupported binding host: {binding['host']}")
+
     def publish(self, binding, prs):
-        pane = pane_info(binding["socket"], binding["pane"])
-        if pane.get("terminal_id") != binding["terminal"] or pane.get("agent") != "copilot":
-            return False
-        pr_tracker.report(prs, pane=binding["pane"], socket=binding["socket"])
-        return True
+        return self.adapter(binding).publish(binding, prs)
 
     def try_publish(self, binding, prs):
         try:
@@ -93,11 +114,11 @@ class Tracker:
             old = self.bindings.get((socket, pane))
             if old and timestamp <= old["timestamp"]:
                 return
-            current = pane_info(socket, pane)
+            current = HERDR.inspect({"socket": socket, "pane": pane})
             terminal = current.get("terminal_id")
             if not isinstance(terminal, str) or not terminal or current.get("agent") != "copilot":
                 raise ValueError("pane is not yet a Copilot terminal")
-            binding = {"session": session, "socket": socket, "pane": pane, "timestamp": timestamp,
+            binding = {"host": "herdr", "session": session, "socket": socket, "pane": pane, "timestamp": timestamp,
                        "terminal": terminal, "generation": uuid.uuid4().hex}
             with pr_tracker.locked_store(session) as path:
                 prs = pr_tracker.load_prs(path)
@@ -111,7 +132,7 @@ class Tracker:
                     del self.bindings[(socket, pane)]
                 raise
             self.try_publish(binding, prs)
-            self.schedule(socket, pane, session)
+            self.schedule(session)
 
     def end(self, event):
         # shortcut: ends lack activation IDs, use them when Copilot provides one.
@@ -136,10 +157,11 @@ class Tracker:
             bindings = [dict(b) for b in self.bindings.values() if b["session"] == session]
             for binding in bindings:
                 self.try_publish(binding, prs)
-                self.schedule(binding["socket"], binding["pane"], session)
+            if bindings:
+                self.schedule(session)
 
-    def schedule(self, socket, pane, session):
-        key = (socket, pane, session)
+    def schedule(self, session):
+        key = session
         with self.lock:
             if key in self.jobs:
                 self.jobs[key] = True
@@ -151,7 +173,7 @@ class Tracker:
                 while True:
                     with self.lock:
                         self.jobs[key] = False
-                    self.refresh(*key)
+                    self.refresh(session)
                     with self.lock:
                         if not self.jobs[key]:
                             del self.jobs[key]
@@ -163,12 +185,12 @@ class Tracker:
 
         self.executor.submit(run)
 
-    def refresh(self, socket, pane, session):
+    def refresh(self, session, requesting_binding=None):
         with self.lock:
             session_lock = self.refresh_locks.setdefault(session, threading.Lock())
         with session_lock:
             try:
-                return self.refresh_once(socket, pane, session)
+                return self.refresh_once(session, requesting_binding)
             except FileNotFoundError:
                 return False, False, ["Copilot session files are unavailable"]
 
@@ -193,11 +215,8 @@ class Tracker:
                 print(f"copilot-pr-tracker: {message}", file=sys.stderr)
         return statuses, errors
 
-    def refresh_once(self, socket, pane, session):
+    def refresh_once(self, session, requesting_binding=None):
         with self.lock:
-            binding = self.lookup(socket, pane)
-            if not binding or binding["session"] != session:
-                return False, False, ["pane ownership changed"]
             with pr_tracker.locked_store(session) as path:
                 snapshot = pr_tracker.load_prs(path)
         refreshed = status_refreshed = True
@@ -210,8 +229,6 @@ class Tracker:
                 errors.append(f"reconciliation failed: {pr_status.error_detail(error)}")
                 print(f"copilot-pr-tracker: {errors[-1]}", file=sys.stderr)
                 refreshed = False
-            if self.lookup(socket, pane) != binding:
-                return False, False, ["pane ownership changed"]
             statuses, status_errors = self.fetch_statuses(candidate[:pr_tracker.SLOTS])
             if "closed" in statuses.values():
                 try:
@@ -229,24 +246,22 @@ class Tracker:
                 status = statuses.get((pr["repo"].lower(), pr["number"]), "unknown")
                 pr["status"] = status if status in pr_tracker.STATUSES else "unknown"
         with self.lock:
-            if self.lookup(socket, pane) != binding:
-                return False, False, ["pane ownership changed"]
             with pr_tracker.locked_store(session) as path:
                 if pr_tracker.load_prs(path) != snapshot:
                     return False, False, ["PR list changed during refresh"]
-                try:
-                    current = pane_info(socket, pane)
-                except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-                    return False, False, [f"could not check pane: {pr_status.error_detail(error)}"]
-                if current.get("terminal_id") != binding["terminal"] or current.get("agent") != "copilot":
-                    return False, False, ["pane ownership changed"]
                 if candidate != snapshot:
                     pr_tracker.save_prs(path, candidate)
-                if not self.try_publish(binding, candidate):
-                    return False, False, ["could not report PRs to Herdr"]
-                for other in self.bindings.values():
-                    if other != binding and other["session"] == session:
-                        self.try_publish(other, candidate)
+            requester_updated = requesting_binding is None
+            for binding in [dict(b) for b in self.bindings.values() if b["session"] == session]:
+                published = self.try_publish(binding, candidate)
+                if binding == requesting_binding:
+                    requester_updated = published
+                if not published:
+                    errors.append(f"could not report PRs to Herdr pane {binding['pane']}")
+                    refreshed = status_refreshed = False
+            if not requester_updated:
+                errors.append("the requesting pane was not updated")
+                refreshed = status_refreshed = False
         return refreshed, status_refreshed, errors
 
     def drain(self):
@@ -277,7 +292,7 @@ class Tracker:
         with self.lock:
             for key, binding in list(self.bindings.items()):
                 try:
-                    pane = pane_info(*key)
+                    pane = self.adapter(binding).inspect(binding)
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
                     self.unavailable.add(key)
                     continue
@@ -296,11 +311,11 @@ class Tracker:
                     self.unavailable.remove(key)
                     with pr_tracker.locked_store(binding["session"]) as path:
                         self.try_publish(binding, pr_tracker.load_prs(path))
-                    self.schedule(*key, binding["session"])
+                    self.schedule(binding["session"])
 
     def try_publish_empty(self, binding):
         try:
-            pr_tracker.report([], pane=binding["pane"], socket=binding["socket"])
+            self.adapter(binding).clear(binding)
             return True
         except (OSError, subprocess.SubprocessError, ValueError) as error:
             print(f"copilot-pr-tracker: could not clear pane: {pr_status.error_detail(error)}", file=sys.stderr)
@@ -314,7 +329,7 @@ class Tracker:
         if not binding:
             raise ValueError("the active pane is not tracked yet; wait for its start event or resume Copilot")
         if action == "lookup":
-            current = pane_info(socket, pane)
+            current = self.adapter(binding).inspect(binding)
             if current.get("terminal_id") != binding["terminal"] or current.get("agent") != "copilot":
                 raise ValueError("the active pane has changed")
             return binding
@@ -323,7 +338,7 @@ class Tracker:
             raise ValueError("the pane belongs to a different Copilot session")
         if action != "refresh":
             raise ValueError("invalid command")
-        refreshed, status_refreshed, errors = self.refresh(socket, pane, session)
+        refreshed, status_refreshed, errors = self.refresh(session, requesting_binding=binding)
         with pr_tracker.locked_store(session) as path:
             prs = pr_tracker.load_prs(path)
         return {"sessionId": session, "refreshed": refreshed, "statusRefreshed": status_refreshed,
@@ -378,8 +393,8 @@ def main():
                         next_sweep = now + 5
                     if now >= next_poll:
                         with tracker.lock:
-                            for binding in tracker.bindings.values():
-                                tracker.schedule(binding["socket"], binding["pane"], binding["session"])
+                            for session in {binding["session"] for binding in tracker.bindings.values()}:
+                                tracker.schedule(session)
                         next_poll = now + 900
                 except Exception as error:
                     print(f"copilot-pr-tracker: worker loop failed: {pr_status.error_detail(error)}", file=sys.stderr)
