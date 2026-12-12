@@ -54,7 +54,7 @@ Reload the config. In the Copilot pane, press `prefix+shift+o` to list all its t
 
 ## Using with Rex
 
-Run the plugin and worker on the Mac that hosts the Rex session. Start or resume Copilot in Rex (send a prompt if needed) to open the **Copilot PRs** pane on the right. It takes 20% of the split and shows up to eight PRs, coloured by status. On Mac, use **Cmd-click** to open a PR.
+Run the plugin and worker on the Mac that hosts the Rex session. Start or resume Copilot in Rex, and the **Copilot PRs** pane opens on the right within a few seconds. It takes 20% of the split and shows up to eight PRs, coloured by status. On Mac, use **Cmd-click** to open a PR.
 
 To browse the full list or open PRs from iPhone, add the palette actions to `~/.config/rex/init.lua`. Replace the paths and use the local `unix:///...` value of `$REX_SERVER` from a Rex terminal on the Mac, not the Tailscale address.
 

@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import stat
@@ -170,6 +171,43 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual((binding["host"], binding["session"]), ("rex", "session-1"))
         schedule.assert_called_once_with("session-1")
         self.assertFalse(self.reports)
+
+    def test_rex_discovers_copilot_before_its_first_prompt(self):
+        server = "unix:///tmp/rex/server.sock"
+        copilot, shell = "block:12345678-1234-1234-1234-123456789abc", "block:22345678-1234-1234-1234-123456789abc"
+        canonical = pr_rex.location(server, copilot)["socket"]
+        lock = Path(os.environ["COPILOT_HOME"]) / "session-state" / "new-session" / "inuse.43.lock"
+        lock.write_text("43")
+        os.utime(lock, (5, 5))
+        stale = Path(os.environ["COPILOT_HOME"]) / "session-state" / "old-session" / "inuse.42.lock"
+        stale.write_text("42")
+        os.utime(stale, (9, 9))
+
+        def api(binding, method, args, session=None):
+            if method == "session.list":
+                return {"sessions": [{"session_id": "session:1"}]}
+            return {"blocks": [{"block_id": b, "creator_name": "com.superlogical.terminal", "label": "shell"}
+                               for b in (copilot, shell)]}
+
+        def inspect(target):
+            return {"agent": "copilot", "terminal_id": "42:start"} if target["pane"] == copilot else {}
+
+        with lock.with_suffix(".hold").open("w") as hold, \
+             mock.patch.dict(os.environ, {"REX_SERVER": server}), \
+             mock.patch.object(pr_worker.REX, "api", side_effect=api), \
+             mock.patch.object(pr_worker.REX, "inspect", side_effect=inspect), \
+             mock.patch.object(pr_rex, "child_pids", return_value=[43]) as children, \
+             mock.patch.object(pr_worker.REX, "publish", return_value=True) as publish, \
+             mock.patch.object(self.worker, "schedule"):
+            fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.worker.discover()
+            self.worker.discover()
+        binding = self.worker.lookup(canonical, copilot)
+        self.assertEqual((binding["session"], binding["timestamp"], binding["terminal"]),
+                         ("new-session", 5000, "42:start"))
+        self.assertIsNone(self.worker.lookup(canonical, shell))
+        publish.assert_called_once()
+        children.assert_called_once_with(42)
 
     def test_rex_inspects_a_block_in_its_own_session(self):
         target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")
@@ -577,6 +615,25 @@ class OwnershipTests(unittest.TestCase):
 
 
 class WorkerIntegrationTests(unittest.TestCase):
+    def test_rex_discovery_failure_preserves_polling_and_retry_interval(self):
+        tracker = mock.MagicMock()
+        tracker.bindings = {("socket", "pane"): {"host": "herdr", "session": "session-1"}}
+        tracker.discover.side_effect = FileNotFoundError("rex")
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.dict(os.environ, {"XDG_STATE_HOME": temporary}), \
+             mock.patch.object(pr_worker, "Tracker", return_value=tracker), \
+             mock.patch.object(pr_worker, "Server"), \
+             mock.patch.object(pr_worker.os, "chmod"), \
+             mock.patch.object(pr_worker.threading, "Event") as event, \
+             mock.patch.object(pr_worker.threading, "Thread") as thread, \
+             mock.patch.object(pr_worker.time, "monotonic", side_effect=[0, 900, 901, 905]), \
+             mock.patch("sys.stderr"):
+            event.return_value.wait.side_effect = [False, False, False, True]
+            thread.return_value.start.side_effect = lambda: thread.call_args.kwargs["target"]()
+            self.assertEqual(pr_worker.main(), 0)
+        tracker.schedule.assert_called_once_with("session-1")
+        self.assertEqual(tracker.discover.call_count, 2)
+
     def test_second_worker_does_not_read_state_before_acquiring_lock(self):
         with tempfile.TemporaryDirectory() as temporary, \
              mock.patch.dict(os.environ, {"XDG_STATE_HOME": temporary}), \

@@ -29,6 +29,19 @@ def process_identity(pid):
     return f"{pid}:{started}" if result.returncode == 0 and started else None
 
 
+def child_pids(pid):
+    result = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, timeout=2)
+    return [int(child) for child in result.stdout.split()]
+
+
+def local_server():
+    if os.environ.get("REX_SERVER"):
+        return os.environ["REX_SERVER"]
+    # shortcut: only Rex's macOS socket is known, add other platforms' paths when Rex runs there.
+    path = Path.home() / "Library" / "Application Support" / "rex" / "server.sock"
+    return "unix://" + quote(str(path)) if path.exists() else None
+
+
 class RexAdapter:
     def __init__(self):
         self.panel_lock = threading.Lock()
@@ -123,6 +136,14 @@ class RexAdapter:
                     return {"terminal_id": terminal, "agent": "copilot"}
                 break
         return {}
+
+    def terminals(self, server):
+        binding = {"socket": server}
+        for session in self.api(binding, "session.list", {}).get("sessions", []):
+            for block in self.api(binding, "session.list_blocks", {}, session=session["session_id"]).get("blocks", []):
+                if (block.get("creator_name") == "com.superlogical.terminal"
+                        and not block.get("label", "").startswith("Copilot PRs")):
+                    yield location(server, block["block_id"])
 
     def publish(self, binding, prs):
         with self.panel_lock:

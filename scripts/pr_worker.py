@@ -329,6 +329,27 @@ class Tracker:
                         self.try_publish(binding, pr_tracker.load_prs(path))
                     self.schedule(binding["session"])
 
+    def discover(self):
+        # Copilot defers its sessionStart hook to the first prompt, so find new Copilot blocks directly.
+        server = pr_rex.local_server()
+        if not server:
+            return
+        for target in REX.terminals(server):
+            if self.lookup(target["socket"], target["pane"]):
+                continue
+            try:
+                terminal = REX.inspect(target).get("terminal_id")
+                if not terminal:
+                    continue
+                pid = int(terminal.split(":", 1)[0])
+                # The Copilot launcher runs the session in a child process, which holds the lock.
+                session, timestamp = pr_tracker.process_session([pid, *pr_rex.child_pids(pid)])
+                if session:
+                    self.start({**target, "session": session, "timestamp": timestamp, "owner": terminal})
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+                print(f"copilot-pr-tracker: could not discover Rex block {target['pane']}: "
+                      f"{pr_status.error_detail(error)}", file=sys.stderr)
+
     def try_publish_empty(self, binding):
         try:
             self.adapter(binding).clear(binding)
@@ -434,6 +455,11 @@ def main():
                     now = time.monotonic()
                     if now >= next_sweep:
                         tracker.sweep()
+                        try:
+                            tracker.discover()
+                        except Exception as error:
+                            print(f"copilot-pr-tracker: Rex discovery failed: "
+                                  f"{pr_status.error_detail(error)}", file=sys.stderr)
                         next_sweep = now + 5
                     if now >= next_poll:
                         with tracker.lock:
