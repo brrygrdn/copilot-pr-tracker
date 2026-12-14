@@ -15,6 +15,10 @@ import pr_status
 import pr_tracker
 
 
+EVENT_RETRY_DELAY = 5
+MAX_EVENT_ATTEMPTS = 3
+
+
 def pane_info(socket, pane):
     env = dict(os.environ, HERDR_ENV="1", HERDR_SOCKET_PATH=socket)
     command = [os.environ.get("HERDR_BIN_PATH") or "herdr", "pane", "get", pane]
@@ -289,10 +293,14 @@ class Tracker:
         queue = self.directory / "events"
         with self.queue_lock:
             for path in sorted(queue.glob("*.json")):
-                if self.event_retry.get(path, 0) > time.monotonic():
+                retry_at, attempts = self.event_retry.get(path, (0, 0))
+                if retry_at > time.monotonic():
                     continue
+                event = {}
                 try:
                     event = json.loads(path.read_text(encoding="utf-8"))
+                    if not isinstance(event, dict):
+                        raise ValueError("invalid event")
                     operation = event.pop("event")
                     if operation == "session-start":
                         self.start(event)
@@ -305,9 +313,32 @@ class Tracker:
                     path.unlink()
                     self.event_retry.pop(path, None)
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-                    self.event_retry[path] = time.monotonic() + 5
-                    print(f"copilot-pr-tracker: event processing failed: {pr_status.error_detail(error)}",
-                          file=sys.stderr)
+                    if not path.exists():
+                        self.event_retry.pop(path, None)
+                        continue
+                    if isinstance(error, FileNotFoundError):
+                        try:
+                            session_path = pr_tracker.session_dir(event.get("session"))
+                        except (AttributeError, ValueError):
+                            pass
+                        else:
+                            if not session_path.is_dir():
+                                path.unlink(missing_ok=True)
+                                self.event_retry.pop(path, None)
+                                print("copilot-pr-tracker: dropping event for deleted session",
+                                      file=sys.stderr)
+                                continue
+                    attempts += 1
+                    if attempts >= MAX_EVENT_ATTEMPTS:
+                        path.unlink(missing_ok=True)
+                        self.event_retry.pop(path, None)
+                        print(f"copilot-pr-tracker: dropping event after {attempts} failed attempts: "
+                              f"{pr_status.error_detail(error)}", file=sys.stderr)
+                    else:
+                        self.event_retry[path] = (
+                            time.monotonic() + EVENT_RETRY_DELAY, attempts)
+                        print(f"copilot-pr-tracker: event attempt {attempts}/{MAX_EVENT_ATTEMPTS} failed; "
+                              f"retrying: {pr_status.error_detail(error)}", file=sys.stderr)
 
     def sweep(self):
         with self.lock:

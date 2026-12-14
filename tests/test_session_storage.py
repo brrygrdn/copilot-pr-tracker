@@ -140,7 +140,22 @@ class SessionStorageTests(unittest.TestCase):
         with mock.patch("sys.stderr"):
             worker.drain()
         self.assertFalse(self.session.exists())
-        self.assertEqual(len(list((worker.directory / "events").glob("*.json"))), 1)
+        self.assertEqual(list((worker.directory / "events").glob("*.json")), [])
+
+    def test_failing_event_is_dropped_after_limited_retries(self):
+        pr_tracker.enqueue_event("post-tool", "session-1", 1, "p1", "/tmp/herdr.sock", [("a/b", 1)])
+        worker = pr_worker.Tracker()
+        self.addCleanup(worker.close)
+        clock = [1000.0]
+        with (mock.patch.object(worker, "capture", side_effect=OSError("host unavailable")),
+              mock.patch.object(pr_worker.time, "monotonic", side_effect=lambda: clock[0]),
+              mock.patch("sys.stderr")):
+            worker.drain()
+            self.assertEqual(len(list((worker.directory / "events").glob("*.json"))), 1)
+            for _ in range(20):
+                clock[0] += 3600
+                worker.drain()
+        self.assertEqual(list((worker.directory / "events").glob("*.json")), [])
 
 
 if __name__ == "__main__":
