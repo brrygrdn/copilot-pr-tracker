@@ -152,8 +152,34 @@ def store_dir():
 def session_dir(session):
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
         raise ValueError("invalid session ID")
+    return session_root() / session
+
+
+def session_root():
     home = os.environ.get("COPILOT_HOME")
-    return (Path(home) if home else Path.home() / ".copilot") / "session-state" / session
+    return (Path(home) if home else Path.home() / ".copilot") / "session-state"
+
+
+def process_session(pids):
+    """Return the session one of these Copilot processes holds open and when it opened it, in ms."""
+    locks = []
+    for pid in pids:
+        for lock in session_root().glob(f"*/inuse.{pid}.lock"):
+            if not SESSION_ID.fullmatch(lock.parent.name):
+                continue
+            try:
+                with lock.with_suffix(".hold").open("rb") as hold:
+                    try:
+                        # Only .hold is OS-locked; .lock files can outlive their process.
+                        fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        locks.append((lock.stat().st_mtime_ns // 1_000_000, lock.parent.name))
+            except FileNotFoundError:
+                continue
+    if not locks:
+        return None, None
+    timestamp, session = max(locks)
+    return session, timestamp
 
 
 @contextmanager

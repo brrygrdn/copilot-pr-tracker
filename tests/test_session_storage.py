@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import shutil
@@ -31,6 +32,22 @@ class SessionStorageTests(unittest.TestCase):
         self.assertEqual(path.parent, self.session / "files")
         self.assertEqual(json.loads(path.read_text()), self.prs)
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_process_session_ignores_stale_lock_files(self):
+        (self.session / "inuse.42.lock").write_text("42\n")
+        for hold_exists in (False, True):
+            with self.subTest(hold_exists=hold_exists):
+                if hold_exists:
+                    (self.session / "inuse.42.hold").touch()
+                self.assertEqual(pr_tracker.process_session([42]), (None, None))
+
+    def test_process_session_uses_a_held_session_lock(self):
+        lock = self.session / "inuse.42.lock"
+        lock.write_text("42\n")
+        with (self.session / "inuse.42.hold").open("w") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(pr_tracker.process_session([42]),
+                             ("session-1", lock.stat().st_mtime_ns // 1_000_000))
 
     def test_legacy_list_is_migrated_without_losing_its_content(self):
         legacy = self.root / "state" / "herdr-copilot-prs" / "session-1.json"

@@ -54,7 +54,16 @@ Reload the config. In the Copilot pane, press `prefix+shift+o` to list all its t
 
 ## Using with Rex
 
-Run the plugin and worker on the Mac that hosts the Rex session. Start or resume Copilot in Rex (send a prompt if needed) to open the **Copilot PRs** pane on the right. It takes 20% of the split and shows up to eight PRs, coloured by status. On Mac, use **Cmd-click** to open a PR.
+Run the plugin and worker on the Mac that hosts the Rex session. Start or resume Copilot in Rex, and the **Copilot PRs** pane opens below it within a few seconds. By default, it takes the bottom 15% of the split and shows up to eight PRs, coloured by status. On Mac, use **Cmd-click** to open a PR.
+
+Set these in the **worker's environment** to change the layout (for launchd, use `EnvironmentVariables`; for systemd, use `Environment=`):
+
+| Variable | Default | Values |
+| --- | --- | --- |
+| `COPILOT_PRS_PANEL_SIZE` | `0.15` | PR pane's fraction of the split, greater than `0` and less than `1`, e.g. `0.25` for 25%. |
+| `COPILOT_PRS_PANEL_ORIENTATION` | `vertical` | `vertical` for a footer; `horizontal` for a right sidebar. |
+
+Invalid values fall back to their defaults. Restart the worker after changing its environment. Existing panes keep their layout; close them and refresh to recreate them with the new settings.
 
 To browse the full list or open PRs from iPhone, add the palette actions to `~/.config/rex/init.lua`. Replace the paths and use the local `unix:///...` value of `$REX_SERVER` from a Rex terminal on the Mac, not the Tailscale address.
 

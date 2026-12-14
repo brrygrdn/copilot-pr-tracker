@@ -29,6 +29,19 @@ def process_identity(pid):
     return f"{pid}:{started}" if result.returncode == 0 and started else None
 
 
+def child_pids(pid):
+    result = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, timeout=2)
+    return [int(child) for child in result.stdout.split()]
+
+
+def local_server():
+    if os.environ.get("REX_SERVER"):
+        return os.environ["REX_SERVER"]
+    # shortcut: only Rex's macOS socket is known, add other platforms' paths when Rex runs there.
+    path = Path.home() / "Library" / "Application Support" / "rex" / "server.sock"
+    return "unix://" + quote(str(path)) if path.exists() else None
+
+
 class RexAdapter:
     def __init__(self):
         self.panel_lock = threading.Lock()
@@ -78,10 +91,18 @@ class RexAdapter:
         if panel:
             return session, panel
         command = [sys.executable, str(Path(__file__).with_name("pr_panel.py")), str(state_path)]
-        ratio = 0.8
+        try:
+            ratio = 1 - float(os.environ.get("COPILOT_PRS_PANEL_SIZE", "0.15"))
+        except ValueError:
+            ratio = 0.85
+        if not 0 < ratio < 1:
+            ratio = 0.85
+        direction = os.environ.get("COPILOT_PRS_PANEL_ORIENTATION", "vertical")
+        if direction not in {"vertical", "horizontal"}:
+            direction = "vertical"
         self.api(binding, "session.new_split", {
             "anchor_id": binding["pane"],
-            "direction": "horizontal",
+            "direction": direction,
             "side": "after",
             "ratio": ratio,
             "focus": False,
@@ -96,7 +117,7 @@ class RexAdapter:
             raise ValueError("could not find the new Rex PR panel block")
         # Rex can open the split at 50/50 despite the requested ratio.
         self.api(binding, "session.resize_pane", {
-            "direction": "horizontal",
+            "direction": direction,
             "before_block_id": binding["pane"],
             "after_block_id": panel,
             "ratio": ratio,
@@ -123,6 +144,14 @@ class RexAdapter:
                     return {"terminal_id": terminal, "agent": "copilot"}
                 break
         return {}
+
+    def terminals(self, server):
+        binding = {"socket": server}
+        for session in self.api(binding, "session.list", {}).get("sessions", []):
+            for block in self.api(binding, "session.list_blocks", {}, session=session["session_id"]).get("blocks", []):
+                if (block.get("creator_name") == "com.superlogical.terminal"
+                        and not block.get("label", "").startswith("Copilot PRs")):
+                    yield location(server, block["block_id"])
 
     def publish(self, binding, prs):
         with self.panel_lock:
