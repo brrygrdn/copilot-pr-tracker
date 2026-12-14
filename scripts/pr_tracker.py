@@ -168,20 +168,18 @@ def session_root():
 @contextmanager
 def locked_store(session, migrate=True):
     session_path = session_dir(session)
-    directory = store_dir()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    directory.chmod(0o700)
-    fd = os.open(directory / f"{session}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    if not session_path.is_dir():
+        raise FileNotFoundError(f"Copilot session {session} does not exist")
+    files = session_path / "files"
+    files.mkdir(mode=0o700, exist_ok=True)
+    # Kept with the session so Copilot's session cleanup removes it.
+    fd = os.open(files / "copilot-pr-tracker.lock", os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(fd, "r+") as lock:
         os.fchmod(lock.fileno(), 0o600)
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        if not session_path.is_dir():
-            raise FileNotFoundError(f"Copilot session {session} does not exist")
-        files = session_path / "files"
         path = files / "copilot-pr-tracker.json"
-        legacy = directory / f"{session}.json"
+        legacy = store_dir() / f"{session}.json"
         if migrate:
-            files.mkdir(mode=0o700, exist_ok=True)
             if legacy.exists():
                 if not path.exists():
                     save_prs(path, load_prs(legacy))

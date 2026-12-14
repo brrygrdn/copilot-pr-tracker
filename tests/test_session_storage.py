@@ -31,6 +31,8 @@ class SessionStorageTests(unittest.TestCase):
         self.assertEqual(path.parent, self.session / "files")
         self.assertEqual(json.loads(path.read_text()), self.prs)
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertTrue((self.session / "files" / "copilot-pr-tracker.lock").exists())
+        self.assertFalse((self.root / "state" / "herdr-copilot-prs" / "session-1.lock").exists())
 
     def test_legacy_list_is_migrated_without_losing_its_content(self):
         legacy = self.root / "state" / "herdr-copilot-prs" / "session-1.json"
@@ -79,7 +81,7 @@ class SessionStorageTests(unittest.TestCase):
             self.assertEqual(pr_tracker.load_prs(path), self.prs)
         self.assertEqual(path, legacy)
         self.assertTrue(legacy.exists())
-        self.assertFalse((self.session / "files").exists())
+        self.assertFalse((self.session / "files" / "copilot-pr-tracker.json").exists())
 
     def test_existing_different_list_does_not_delete_legacy_data(self):
         legacy = self.root / "state" / "herdr-copilot-prs" / "session-1.json"

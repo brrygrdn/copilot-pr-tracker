@@ -75,10 +75,8 @@ class RexAdapter:
         return None
 
     def ensure_panel(self, binding, state_path, label):
-        try:
-            session = binding.get("rex_session") or self.session(binding)
-        except pr_tracker.TargetNotFound:
-            return
+        # Resolved each time because the user can move a block to another Rex session.
+        session = self.session(binding)
         panel = self.panel_block(binding, session, label)
         if panel:
             return session, panel
@@ -151,8 +149,7 @@ class RexAdapter:
             finally:
                 if name and os.path.exists(name):
                     os.unlink(name)
-            session, panel = self.ensure_panel(binding, state_path, label)
-            binding["rex_session"] = session
+            _, panel = self.ensure_panel(binding, state_path, label)
             binding["panel"] = panel
         return True
 
@@ -164,7 +161,7 @@ class RexAdapter:
             except FileNotFoundError:
                 pass
             try:
-                session = binding.get("rex_session") or self.session(binding)
+                session = self.session(binding)
             except pr_tracker.TargetNotFound:
                 return
             panel = self.panel_block(binding, session, label)

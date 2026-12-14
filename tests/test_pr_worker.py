@@ -379,6 +379,7 @@ class OwnershipTests(unittest.TestCase):
         panel_view = {"windows": [{"layers": [{"blocks": [{
             "block_id": "block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "label": label,
         }]}]}]}
+        moved = "session:87654321-4321-4321-4321-cba987654321"
         with mock.patch.object(pr_worker.REX, "api", side_effect=[
                 {"results": [{"status": "resolved", "target": {
                     "kind": "session", "session_id": "session:12345678-1234-1234-1234-123456789abc"}}]},
@@ -386,6 +387,7 @@ class OwnershipTests(unittest.TestCase):
                 {"revision": 42},
                 panel_view,
                 {"revision": 43},
+                {"results": [{"status": "resolved", "target": {"kind": "session", "session_id": moved}}]},
                 panel_view,
         ]) as api:
             self.assertTrue(pr_worker.REX.publish(binding, [
@@ -411,8 +413,8 @@ class OwnershipTests(unittest.TestCase):
             "after_block_id": "block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
             "ratio": 0.85,
         }, session="session:12345678-1234-1234-1234-123456789abc"))
-        self.assertEqual(api.call_count, 6)
-        self.assertEqual(binding["rex_session"], "session:12345678-1234-1234-1234-123456789abc")
+        self.assertEqual(api.call_count, 7)
+        self.assertEqual(api.call_args_list[6], mock.call(binding, "session.view", {}, session=moved))
         self.assertEqual(binding["panel"], "block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
         path, _ = pr_worker.REX.panel_path(binding)
         panel_state = json.loads(path.read_text())
@@ -420,7 +422,7 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(panel_state["prs"][0]["status"], "checks")
 
     def test_rex_panel_layout_uses_worker_environment(self):
-        binding = {"pane": "copilot", "rex_session": "rex-session"}
+        binding = {"pane": "copilot"}
         cases = [
             (None, None, 0.85, "vertical"),
             ("0.25", "horizontal", 0.75, "horizontal"),
@@ -443,6 +445,7 @@ class OwnershipTests(unittest.TestCase):
             ) if value is not None}
             with self.subTest(size=size, orientation=orientation), \
                  mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(pr_worker.REX, "session", return_value="rex-session"), \
                  mock.patch.object(pr_worker.REX, "panel_block", side_effect=[None, "panel"]), \
                  mock.patch.object(pr_worker.REX, "api") as api:
                 pr_worker.REX.ensure_panel(binding, Path("/tmp/panel.json"), "Copilot PRs")
@@ -451,6 +454,12 @@ class OwnershipTests(unittest.TestCase):
                 for call in api.call_args_list:
                     self.assertEqual(call.args[2]["direction"], direction)
                     self.assertAlmostEqual(call.args[2]["ratio"], ratio)
+
+    def test_rex_clear_ignores_a_block_whose_session_is_gone(self):
+        target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")
+        with mock.patch.object(pr_worker.REX, "api", return_value={"results": [{"status": "not_found"}]}) as api:
+            pr_worker.REX.clear({**target, "session": "session-1", "rex_session": "session:gone"})
+        self.assertEqual([call.args[1] for call in api.call_args_list], ["target.resolve"])
 
     def test_rex_panel_is_closed_when_the_copilot_process_leaves_its_block(self):
         target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")
