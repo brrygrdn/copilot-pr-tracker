@@ -91,10 +91,18 @@ class RexAdapter:
         if panel:
             return session, panel
         command = [sys.executable, str(Path(__file__).with_name("pr_panel.py")), str(state_path)]
-        ratio = 0.8
+        try:
+            ratio = 1 - float(os.environ.get("COPILOT_PRS_PANEL_SIZE", "0.15"))
+        except ValueError:
+            ratio = 0.85
+        if not 0 < ratio < 1:
+            ratio = 0.85
+        direction = os.environ.get("COPILOT_PRS_PANEL_ORIENTATION", "vertical")
+        if direction not in {"vertical", "horizontal"}:
+            direction = "vertical"
         self.api(binding, "session.new_split", {
             "anchor_id": binding["pane"],
-            "direction": "horizontal",
+            "direction": direction,
             "side": "after",
             "ratio": ratio,
             "focus": False,
@@ -109,7 +117,7 @@ class RexAdapter:
             raise ValueError("could not find the new Rex PR panel block")
         # Rex can open the split at 50/50 despite the requested ratio.
         self.api(binding, "session.resize_pane", {
-            "direction": "horizontal",
+            "direction": direction,
             "before_block_id": binding["pane"],
             "after_block_id": panel,
             "ratio": ratio,

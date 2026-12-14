@@ -250,17 +250,17 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(create[1], "session.new_split")
         args = create[2]
         self.assertEqual(args["anchor_id"], target["pane"])
-        self.assertEqual((args["direction"], args["side"], args["ratio"]), ("horizontal", "after", 0.8))
+        self.assertEqual((args["direction"], args["side"], args["ratio"]), ("vertical", "after", 0.85))
         self.assertFalse(args["focus"])
         self.assertEqual(args["layout"]["block"]["label"].split(" [", 1)[0], "Copilot PRs")
         self.assertIn("pr_panel.py", args["layout"]["block"]["options"]["command"][1])
         self.assertEqual(api.call_args_list[3], mock.call(binding, "session.view", {},
                                                        session="session:12345678-1234-1234-1234-123456789abc"))
         self.assertEqual(api.call_args_list[4], mock.call(binding, "session.resize_pane", {
-            "direction": "horizontal",
+            "direction": "vertical",
             "before_block_id": target["pane"],
             "after_block_id": "block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-            "ratio": 0.8,
+            "ratio": 0.85,
         }, session="session:12345678-1234-1234-1234-123456789abc"))
         self.assertEqual(api.call_count, 6)
         self.assertEqual(binding["rex_session"], "session:12345678-1234-1234-1234-123456789abc")
@@ -269,6 +269,39 @@ class OwnershipTests(unittest.TestCase):
         panel_state = json.loads(path.read_text())
         self.assertEqual(panel_state["session"], "session-1")
         self.assertEqual(panel_state["prs"][0]["status"], "checks")
+
+    def test_rex_panel_layout_uses_worker_environment(self):
+        binding = {"pane": "copilot", "rex_session": "rex-session"}
+        cases = [
+            (None, None, 0.85, "vertical"),
+            ("0.25", "horizontal", 0.75, "horizontal"),
+            ("0.3", "vertical", 0.7, "vertical"),
+            ("0.25", "diagonal", 0.75, "vertical"),
+            ("invalid", "horizontal", 0.85, "horizontal"),
+            ("", "vertical", 0.85, "vertical"),
+            ("0", "vertical", 0.85, "vertical"),
+            ("1", "vertical", 0.85, "vertical"),
+            ("-0.1", "vertical", 0.85, "vertical"),
+            ("1.1", "vertical", 0.85, "vertical"),
+            ("nan", "vertical", 0.85, "vertical"),
+            ("inf", "vertical", 0.85, "vertical"),
+            ("1e-100", "vertical", 0.85, "vertical"),
+        ]
+        for size, orientation, ratio, direction in cases:
+            env = {key: value for key, value in (
+                ("COPILOT_PRS_PANEL_SIZE", size),
+                ("COPILOT_PRS_PANEL_ORIENTATION", orientation),
+            ) if value is not None}
+            with self.subTest(size=size, orientation=orientation), \
+                 mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(pr_worker.REX, "panel_block", side_effect=[None, "panel"]), \
+                 mock.patch.object(pr_worker.REX, "api") as api:
+                pr_worker.REX.ensure_panel(binding, Path("/tmp/panel.json"), "Copilot PRs")
+                self.assertEqual([call.args[1] for call in api.call_args_list],
+                                 ["session.new_split", "session.resize_pane"])
+                for call in api.call_args_list:
+                    self.assertEqual(call.args[2]["direction"], direction)
+                    self.assertAlmostEqual(call.args[2]["ratio"], ratio)
 
     def test_rex_panel_is_closed_when_the_copilot_process_leaves_its_block(self):
         target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")
