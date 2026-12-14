@@ -1,2 +1,3 @@
 __pycache__/
 *.py[cod]
+/herdr-app/copilot-prs/gpui-kit.d.ts

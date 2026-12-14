@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Copilot PRs",
+  "overlay": { "kind": "dialog", "width": 640, "height": 420 },
+  "palette": [
+    { "title": "Copilot PRs", "command": "mod.open", "args": { "name": "copilot-prs" } }
+  ]
+}

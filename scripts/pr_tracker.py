@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+import pr_core
 import pr_rex
 
 
@@ -403,7 +404,7 @@ def current_location():
     block, server = os.environ.get("REX_BLOCK"), os.environ.get("REX_SERVER")
     if block and server:
         return pr_rex.location(server, block)
-    return None
+    return pr_core.location()
 
 
 def handle_event(event, payload):
@@ -599,7 +600,7 @@ def main(argv=None):
         if args.command != "list":
             target = current_location()
             if not target:
-                raise ValueError("run this command inside a Herdr pane or Rex block")
+                raise ValueError("run this command inside Herdr or Rex")
             refs = []
             if args.command == "add":
                 ref = parse_pr_url(args.url)
