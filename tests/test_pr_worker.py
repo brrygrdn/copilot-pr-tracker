@@ -169,9 +169,9 @@ class OwnershipTests(unittest.TestCase):
         first = {"host": "core", "socket": "/tmp/first.sock", "pane": "t1"}
         second = dict(first, socket="/tmp/second.sock")
         records = {
-            first["socket"]: {"state": "live", "identity": "first", "created_ms": 50,
+            first["socket"]: {"state": "live", "address": "t1", "identity": "ghostty", "created_ms": 50,
                               "status": {"app": "copilot"}},
-            second["socket"]: {"state": "live", "identity": "second", "created_ms": 50,
+            second["socket"]: {"state": "live", "address": "t1", "identity": "", "created_ms": 50,
                                "foreground": {"name": "copilot"}},
         }
         labels = {}
@@ -206,9 +206,23 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(self.worker.lookup(second["socket"], "t1")["session"], "new-session")
         self.assertEqual(self.reports, [])
 
+    def test_desktop_does_not_publish_to_another_terminal_with_the_same_program_identity(self):
+        target = {"host": "core", "socket": "/tmp/core.sock", "pane": "t1"}
+        terminal = {"state": "live", "address": "t1", "identity": "ghostty",
+                    "created_ms": 50, "status": {"app": "copilot"}}
+        with mock.patch.object(pr_worker.CORE, "call", return_value=terminal) as core, \
+             mock.patch.object(self.worker, "schedule"):
+            self.worker.start(dict(target, session="session-1", timestamp=100))
+            binding = self.worker.lookup(target["socket"], "t1")
+            self.assertEqual(binding["terminal"], "t1")
+            core.reset_mock()
+            terminal["address"] = "t2"
+            self.assertFalse(self.worker.publish(binding, []))
+            core.assert_called_once_with(binding, "terminal.get")
+
     def test_desktop_rejects_start_from_before_terminal_creation(self):
         target = {"host": "core", "socket": "/tmp/core.sock", "pane": "t1"}
-        terminal = {"state": "live", "identity": "replacement", "created_ms": 200, "status": {"app": "copilot"}}
+        terminal = {"state": "live", "address": "t1", "created_ms": 200, "status": {"app": "copilot"}}
         with mock.patch.object(pr_worker.CORE, "call", return_value=terminal) as core:
             self.worker.start(dict(target, session="old-session", timestamp=100))
         self.assertIsNone(self.worker.lookup(target["socket"], "t1"))

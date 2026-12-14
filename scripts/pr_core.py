@@ -53,10 +53,10 @@ class CoreAdapter:
 
     def inspect(self, binding):
         terminal = self.call(binding, "terminal.get")
-        if not terminal or terminal["state"] != "live":
+        if not terminal or terminal["state"] != "live" or terminal["address"] != binding["pane"]:
             return {}
         app = (terminal.get("status") or {}).get("app") or (terminal.get("foreground") or {}).get("name")
-        return {"terminal_id": terminal["identity"], "created_ms": terminal["created_ms"],
+        return {"terminal_id": terminal["address"], "created_ms": terminal["created_ms"],
                 "agent": "copilot" if app == "copilot" else None}
 
     def publish(self, binding, prs):
