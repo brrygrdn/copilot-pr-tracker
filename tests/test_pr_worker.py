@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import pr_core
 import pr_status
 import pr_rex
 import pr_tracker
@@ -148,6 +149,79 @@ class OwnershipTests(unittest.TestCase):
         with pr_tracker.locked_store("session-1") as path:
             self.assertEqual(pr_tracker.load_prs(path)[0]["number"], 42)
         self.assertEqual(list((self.worker.directory / "events").glob("*.json")), [])
+
+    def test_desktop_hooks_queue_events_for_the_originating_core(self):
+        payload = {"sessionId": "session-1", "timestamp": 100}
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1", "HC_TERMINAL_SOCKET": "/tmp/core.sock",
+                                         "HC_SOCKET": "/tmp/unrelated.sock"}, clear=True), \
+             mock.patch.object(pr_tracker, "store_dir", return_value=self.worker.directory.parent):
+            pr_tracker.handle_event("session-start", payload)
+            pr_tracker.handle_event("post-tool", dict(payload, toolName="bash", toolArgs={"command": "gh pr create"},
+                toolResult={"resultType": "success", "textResultForLlm": "https://github.com/a/b/pull/42"}))
+        events = [json.loads(path.read_text()) for path in sorted((self.worker.directory / "events").glob("*.json"))]
+        self.assertEqual([(e["event"], e["host"], e["socket"], e["pane"]) for e in events], [
+            ("session-start", "core", "/tmp/core.sock", "t1"),
+            ("post-tool", "core", "/tmp/core.sock", "t1"),
+        ])
+        self.assertEqual(events[1]["refs"], [["a/b", 42]])
+
+    def test_desktop_publishes_and_clears_only_the_bound_terminal_on_each_core(self):
+        first = {"host": "core", "socket": "/tmp/first.sock", "pane": "t1"}
+        second = dict(first, socket="/tmp/second.sock")
+        records = {
+            first["socket"]: {"state": "live", "identity": "first", "created_ms": 50,
+                              "status": {"app": "copilot"}},
+            second["socket"]: {"state": "live", "identity": "second", "created_ms": 50,
+                               "foreground": {"name": "copilot"}},
+        }
+        labels = {}
+
+        def call(binding, method, **params):
+            record = records[binding["socket"]]
+            self.assertEqual(binding["pane"], "t1")
+            if method == "terminal.label":
+                labels[binding["socket"]] = params["labels"][pr_core.LABEL]
+            return record
+
+        prs = [{"repo": "acme/app", "number": 42, "status": "ready"}]
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, prs)
+        with mock.patch.object(pr_worker.CORE, "call", side_effect=call), \
+             mock.patch.object(self.worker, "schedule"), \
+             mock.patch.object(pr_tracker, "reconcile", return_value=prs), \
+             mock.patch.object(self.worker, "fetch_statuses", return_value=({("acme/app", 42): "review"}, [])):
+            self.worker.start(dict(first, session="session-1", timestamp=100))
+            self.worker.start(dict(second, session="new-session", timestamp=100))
+            self.assertEqual(json.loads(labels[first["socket"]])["prs"], [dict(prs[0], title="")])
+            self.assertEqual(json.loads(labels[second["socket"]])["prs"], [])
+            result = self.worker.request(dict(first, session="session-1", action="refresh"))
+            self.assertTrue(result["refreshed"])
+            self.assertEqual(json.loads(labels[first["socket"]])["prs"][0]["status"], "review")
+            self.assertTrue(labels[second["socket"]])
+            records[first["socket"]]["status"] = None
+            records[first["socket"]]["foreground"] = {"name": "zsh"}
+            self.worker.sweep()
+        self.assertEqual(labels[first["socket"]], "")
+        self.assertIsNone(self.worker.lookup(first["socket"], "t1"))
+        self.assertEqual(self.worker.lookup(second["socket"], "t1")["session"], "new-session")
+        self.assertEqual(self.reports, [])
+
+    def test_desktop_rejects_start_from_before_terminal_creation(self):
+        target = {"host": "core", "socket": "/tmp/core.sock", "pane": "t1"}
+        terminal = {"state": "live", "identity": "replacement", "created_ms": 200, "status": {"app": "copilot"}}
+        with mock.patch.object(pr_worker.CORE, "call", return_value=terminal) as core:
+            self.worker.start(dict(target, session="old-session", timestamp=100))
+        self.assertIsNone(self.worker.lookup(target["socket"], "t1"))
+        core.assert_called_once_with(target, "terminal.get")
+
+    def test_desktop_snapshot_stays_bounded_and_preserves_the_total(self):
+        prs = [{"repo": "a/b", "number": n, "title": "\U0001f680" * 256} for n in range(1, 100)]
+        snapshot = pr_core.snapshot({"generation": "test"}, prs)
+        decoded = json.loads(snapshot)
+        self.assertLessEqual(len(snapshot.encode()), pr_core.MAX_LABEL_BYTES)
+        self.assertEqual(decoded["total"], len(prs))
+        self.assertGreater(len(decoded["prs"]), 8)
+        self.assertEqual([p["number"] for p in decoded["prs"]], list(range(1, len(decoded["prs"]) + 1)))
 
     def test_rex_hook_binds_only_the_copilot_process_that_sent_it(self):
         block = "block:12345678-1234-1234-1234-123456789abc"

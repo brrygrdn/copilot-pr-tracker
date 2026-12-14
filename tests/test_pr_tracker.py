@@ -123,6 +123,8 @@ class PersistenceTests(unittest.TestCase):
             "HERDR_PANE_ID": "w1:p1",
             "HERDR_SOCKET_PATH": "/tmp/herdr.sock",
             "HERDR_BIN_PATH": "fake-herdr",
+            "HC_TERMINAL_ID": "",
+            "HC_TERMINAL_SOCKET": "",
         })
         self.env.start()
         self.addCleanup(self.env.stop)

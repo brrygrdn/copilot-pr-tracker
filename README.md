@@ -14,9 +14,18 @@ copilot plugin install brrygrdn/copilot-pr-tracker
 
 Set up the [shared worker](#worker-setup), then follow the instructions for your terminal.
 
-## Using with Herdr
+## Using with Herdr Desktop
 
-For **Herdr TUI** on macOS or Linux, not the Herdr desktop app. The Agents sidebar shows the first eight PRs for each Copilot session.
+For Herdr Desktop on macOS or Linux:
+
+1. Copy `herdr-app/copilot-prs/` from the plugin into `~/.config/herdr-app/mods/` (or the `mods/` directory under `$HERDR_APP_HOME`). Don't overwrite an existing mod of the same name.
+2. Start or resume Copilot in a desktop terminal and send a prompt so Copilot runs its session-start hook. With that terminal focused, choose **Copilot PRs** in Herdr's command palette. Click a PR, or use the arrow keys and Enter, to open it in the desktop browser.
+
+The worker publishes a bounded PR snapshot on the Core terminal. If the picker shows only part of the list, use `/copilot-pr-tracker:list` for the rest. The mod doesn't contact GitHub itself. For remote terminals, run the plugin and worker on the machine hosting Copilot; the mod stays on the desktop.
+
+## Using with Herdr TUI
+
+The **Herdr TUI** Agents sidebar shows the first eight PRs for each Copilot session.
 
 1. Add this to `~/.config/herdr/config.toml`. If you already have a `copilot` row layout, replace it or add the `$pr1` through `$pr8` rows to it.
 

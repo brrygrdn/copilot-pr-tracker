@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 
+import pr_core
 import pr_rex
 import pr_status
 import pr_tracker
@@ -38,6 +39,7 @@ class HerdrAdapter:
 
 HERDR = HerdrAdapter()
 REX = pr_rex.RexAdapter()
+CORE = pr_core.CoreAdapter()
 
 
 class Tracker:
@@ -93,6 +95,8 @@ class Tracker:
             return HERDR
         if binding["host"] == "rex":
             return REX
+        if binding["host"] == "core":
+            return CORE
         raise ValueError(f"unsupported binding host: {binding['host']}")
 
     def publish(self, binding, prs):
@@ -123,6 +127,8 @@ class Tracker:
             current = self.adapter(target).inspect(target)
             terminal = current.get("terminal_id")
             if host == "rex" and terminal != event.get("owner"):
+                return
+            if host == "core" and (not terminal or timestamp < current["created_ms"]):
                 return
             if not isinstance(terminal, str) or not terminal or current.get("agent") != "copilot":
                 raise ValueError("pane is not yet a Copilot terminal")
@@ -400,10 +406,10 @@ class Tracker:
             raise ValueError("the pane belongs to a different Copilot session")
         if action != "refresh":
             raise ValueError("invalid command")
-        if binding["host"] == "rex":
+        if binding["host"] != "herdr":
             self.check_binding(binding)
         refreshed, status_refreshed, errors = self.refresh(
-            session, requesting_binding=binding if binding["host"] == "herdr" else None)
+            session, requesting_binding=None if binding["host"] == "rex" else binding)
         with pr_tracker.locked_store(session) as path:
             prs = pr_tracker.load_prs(path)
         return {"sessionId": session, "refreshed": refreshed, "statusRefreshed": status_refreshed,
