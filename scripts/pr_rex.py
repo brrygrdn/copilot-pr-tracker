@@ -9,6 +9,8 @@ import threading
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
+import pr_tracker
+
 
 BLOCK_ID = re.compile(r"block:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
@@ -74,7 +76,7 @@ class RexAdapter:
             target = item.get("target", {})
             if item.get("status") == "resolved" and target.get("kind") == "session":
                 return target["session_id"]
-        raise ValueError("could not resolve the Rex session for the Copilot block")
+        raise pr_tracker.TargetNotFound("Rex pane or session not found")
 
     def panel_block(self, binding, session, label):
         view = self.api(binding, "session.view", {}, session=session)
@@ -86,7 +88,10 @@ class RexAdapter:
         return None
 
     def ensure_panel(self, binding, state_path, label):
-        session = binding.get("rex_session") or self.session(binding)
+        try:
+            session = binding.get("rex_session") or self.session(binding)
+        except pr_tracker.TargetNotFound:
+            return
         panel = self.panel_block(binding, session, label)
         if panel:
             return session, panel
@@ -179,7 +184,10 @@ class RexAdapter:
                 state_path.unlink()
             except FileNotFoundError:
                 pass
-            session = binding.get("rex_session") or self.session(binding)
+            try:
+                session = binding.get("rex_session") or self.session(binding)
+            except pr_tracker.TargetNotFound:
+                return
             panel = self.panel_block(binding, session, label)
             if panel:
                 self.api(binding, "block.close", {"block_id": panel}, session=session)

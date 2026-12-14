@@ -36,6 +36,10 @@ STATUS_COLORS = {"review": "38;2;38;139;210", "ready": "38;2;133;153;0", "mergin
 NETWORK_BUDGET = 20
 
 
+class TargetNotFound(ValueError):
+    pass
+
+
 def is_gh_pr_create(command):
     lines = command.splitlines(keepends=True)
     code = []

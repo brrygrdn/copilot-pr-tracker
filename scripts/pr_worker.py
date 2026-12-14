@@ -22,7 +22,17 @@ MAX_EVENT_ATTEMPTS = 3
 def pane_info(socket, pane):
     env = dict(os.environ, HERDR_ENV="1", HERDR_SOCKET_PATH=socket)
     command = [os.environ.get("HERDR_BIN_PATH") or "herdr", "pane", "get", pane]
-    result = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=5)
+    try:
+        result = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=5)
+    except subprocess.CalledProcessError as error:
+        try:
+            response = json.loads(error.stdout)
+        except (TypeError, ValueError):
+            raise
+        detail = response.get("error")
+        if isinstance(detail, dict) and detail.get("code") == "pane_not_found":
+            raise pr_tracker.TargetNotFound(detail.get("message", "Herdr pane not found")) from error
+        raise
     return json.loads(result.stdout)["result"]["pane"]
 
 
@@ -345,6 +355,8 @@ class Tracker:
             for key, binding in list(self.bindings.items()):
                 try:
                     pane = self.adapter(binding).inspect(binding)
+                except pr_tracker.TargetNotFound:
+                    pane = {}
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
                     self.unavailable.add(key)
                     continue

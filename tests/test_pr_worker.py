@@ -129,6 +129,39 @@ class OwnershipTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported binding host"):
             self.worker.adapter(binding)
 
+    def test_sweep_forgets_herdr_binding_when_pane_is_missing(self):
+        event = self.event("session-1", 100)
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+        missing = subprocess.CalledProcessError(
+            1, ["herdr"], output=json.dumps({"error": {"code": "pane_not_found", "message": "pane not found"}}))
+        self.pane.stop()
+        with mock.patch.object(pr_worker.subprocess, "run", side_effect=missing):
+            self.worker.sweep()
+        self.assertIsNone(self.worker.lookup(event["socket"], event["pane"]))
+        self.assertEqual(json.loads(self.worker.bindings_path.read_text()), [])
+
+    def test_sweep_keeps_herdr_binding_when_host_is_unavailable(self):
+        event = self.event("session-1", 100)
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+        unavailable = subprocess.CalledProcessError(
+            1, ["herdr"], output=json.dumps({"error": {"code": "unavailable", "message": "offline"}}))
+        self.pane.stop()
+        with mock.patch.object(pr_worker.subprocess, "run", side_effect=unavailable):
+            self.worker.sweep()
+        self.assertEqual(self.worker.lookup(event["socket"], event["pane"])["session"], "session-1")
+
+    def test_rex_clear_treats_a_missing_pane_as_already_cleared(self):
+        target = pr_rex.location("unix:///tmp/rex/server.sock",
+                                 "block:12345678-1234-1234-1234-123456789abc")
+        rex = pr_rex.RexAdapter()
+        path, _ = rex.panel_path(target)
+        path.write_text("{}")
+        with mock.patch.object(rex, "api", return_value={"results": []}):
+            rex.clear(target)
+        self.assertFalse(path.exists())
+
     def test_capture_is_saved_without_an_active_pane_and_deduplicated(self):
         event = {"session": "old-session", "refs": [["a/b", 1], ["A/b", 1], ["a/b", 2]]}
         self.worker.capture(event)
