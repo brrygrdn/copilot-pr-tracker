@@ -63,7 +63,7 @@ Reload the config. In the Copilot pane, press `prefix+shift+o` to list all its t
 
 ## Using with Rex
 
-Run the plugin and worker on the Mac that hosts the Rex session. Start or resume Copilot in Rex, and the **Copilot PRs** pane opens below it within a few seconds. By default, it takes the bottom 15% of the split and shows up to eight PRs, coloured by status. On Mac, use **Cmd-click** to open a PR.
+Run the plugin and worker on the Mac that hosts the Rex session. Start or resume Copilot in Rex, and the **Copilot PRs** pane opens below it after Copilot's first prompt runs its session-start hook. By default, it takes the bottom 15% of the split and shows up to eight PRs, coloured by status. On Mac, use **Cmd-click** to open a PR.
 
 Set these in the **worker's environment** to change the layout (for launchd, use `EnvironmentVariables`; for systemd, use `Environment=`):
 
@@ -103,7 +103,7 @@ Run **one worker per user**, even if you use both Herdr and Rex. To try it, run 
 
 Use the same `HOME`, `COPILOT_HOME`, and `XDG_STATE_HOME` for the worker and Copilot. If you override these, make sure the Rex palette actions inherit them too. The worker needs `gh` and your terminal's CLI on its `PATH`; otherwise set `HERDR_BIN_PATH` or `REX_BIN_PATH` in the worker's environment to the absolute path from `command -v herdr` or `command -v rex`.
 
-The worker refreshes on session start or resume, when it captures a PR, and every 15 minutes. It fetches statuses for the first eight PRs; later entries may show `unknown`. If a visible PR unexpectedly shows `unknown` or `checks-unknown`, try refreshing and check the worker log if it persists.
+The hooks send session and PR events directly to the worker; they are not queued if it is stopped. Keep the worker running to capture new PRs. It checks tracked panes every five minutes and refreshes PRs on session start or resume, when it captures a PR, and every 15 minutes. It fetches statuses for the first eight PRs; later entries may show `unknown`. If a visible PR unexpectedly shows `unknown` or `checks-unknown`, try refreshing and check the worker log if it persists.
 
 <details>
 <summary>macOS: run at login with launchd</summary>

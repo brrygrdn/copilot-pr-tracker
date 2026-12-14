@@ -98,12 +98,42 @@ class OwnershipTests(unittest.TestCase):
         with pr_tracker.locked_store("old-session") as path:
             self.assertEqual(pr_tracker.load_prs(path)[0]["title"], "Old result")
 
-    def test_late_end_does_not_clear_a_resumed_session(self):
+    def test_end_clears_the_current_session_binding(self):
+        event = self.event("same-session", 100)
         with mock.patch.object(self.worker, "schedule"):
-            self.worker.start(self.event("same-session", 100))
+            self.worker.start(event)
+            self.worker.end(dict(event, timestamp=200))
+        self.assertIsNone(self.worker.lookup(event["socket"], event["pane"]))
+        self.assertEqual(self.reports[-1][0], [])
+
+    def test_late_end_does_not_clear_a_resumed_session(self):
+        event = self.event("same-session", 100)
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
             self.worker.start(self.event("same-session", 200))
-            self.worker.end(self.event("same-session", 300))
+            report_count = len(self.reports)
+            self.worker.end(self.event("same-session", 150))
         self.assertEqual(self.worker.lookup("/tmp/herdr.sock", "w1:p1")["session"], "same-session")
+        self.assertEqual(len(self.reports), report_count)
+
+    def test_end_does_not_clear_a_different_session_owning_the_pane(self):
+        event = self.event("old-session", 100)
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+            self.worker.start(self.event("new-session", 200))
+            report_count = len(self.reports)
+            self.worker.end(self.event("old-session", 300))
+        self.assertEqual(self.worker.lookup(event["socket"], event["pane"])["session"], "new-session")
+        self.assertEqual(len(self.reports), report_count)
+
+    def test_end_keeps_binding_when_host_cannot_clear_it(self):
+        event = self.event("session-1", 100)
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+        with mock.patch.object(pr_worker.HERDR, "clear", side_effect=OSError("offline")):
+            with self.assertRaisesRegex(OSError, "offline"):
+                self.worker.end(self.event("session-1", 200))
+        self.assertEqual(self.worker.lookup(event["socket"], event["pane"])["session"], "session-1")
 
     def test_binding_survives_worker_restart(self):
         with mock.patch.object(self.worker, "schedule"):
@@ -169,34 +199,48 @@ class OwnershipTests(unittest.TestCase):
             self.assertEqual([pr["number"] for pr in pr_tracker.load_prs(path)], [1, 2])
         self.assertEqual(self.reports, [])
 
-    def test_hook_queues_capture_while_worker_is_offline(self):
+    def test_hook_sends_only_recognized_prs_directly_to_worker(self):
         payload = {"sessionId": "session-1", "toolName": "bash", "toolArgs": {"command": "gh pr create"},
                    "toolResult": {"resultType": "success", "textResultForLlm": "https://github.com/a/b/pull/42"}}
         with mock.patch.dict(os.environ, {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1",
-                                         "HERDR_SOCKET_PATH": "/tmp/herdr.sock"}):
+                                         "HERDR_SOCKET_PATH": "/tmp/herdr.sock"}), \
+             mock.patch.object(pr_tracker, "worker_request", return_value={"accepted": True}) as request:
             pr_tracker.handle_event("post-tool", payload)
-        queue = self.worker.directory / "events"
-        self.assertEqual(stat.S_IMODE(queue.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(next(queue.glob("*.json")).stat().st_mode), 0o600)
-        self.worker.drain()
-        with pr_tracker.locked_store("session-1") as path:
-            self.assertEqual(pr_tracker.load_prs(path)[0]["number"], 42)
-        self.assertEqual(list((self.worker.directory / "events").glob("*.json")), [])
+        event = request.call_args.args[0]
+        self.assertEqual({**event, "timestamp": mock.ANY}, {
+            "action": "hook-event", "event": "post-tool", "session": "session-1", "timestamp": mock.ANY,
+            "host": "herdr", "pane": "w1:p1", "socket": "/tmp/herdr.sock", "refs": [("a/b", 42)],
+        })
+        self.assertFalse((self.worker.directory / "events").exists())
 
-    def test_desktop_hooks_queue_events_for_the_originating_core(self):
+    def test_desktop_hooks_send_events_to_the_originating_core(self):
         payload = {"sessionId": "session-1", "timestamp": 100}
         with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1", "HC_TERMINAL_SOCKET": "/tmp/core.sock",
                                          "HC_SOCKET": "/tmp/unrelated.sock"}, clear=True), \
-             mock.patch.object(pr_tracker, "store_dir", return_value=self.worker.directory.parent):
+             mock.patch.object(pr_tracker, "store_dir", return_value=self.worker.directory.parent), \
+             mock.patch.object(pr_tracker, "worker_request", return_value={"accepted": True}) as request:
             pr_tracker.handle_event("session-start", payload)
             pr_tracker.handle_event("post-tool", dict(payload, toolName="bash", toolArgs={"command": "gh pr create"},
                 toolResult={"resultType": "success", "textResultForLlm": "https://github.com/a/b/pull/42"}))
-        events = [json.loads(path.read_text()) for path in sorted((self.worker.directory / "events").glob("*.json"))]
+        events = [call.args[0] for call in request.call_args_list]
         self.assertEqual([(e["event"], e["host"], e["socket"], e["pane"]) for e in events], [
             ("session-start", "core", "/tmp/core.sock", "t1"),
             ("post-tool", "core", "/tmp/core.sock", "t1"),
         ])
-        self.assertEqual(events[1]["refs"], [["a/b", 42]])
+        self.assertEqual(events[1]["refs"], [("a/b", 42)])
+
+    def test_worker_applies_a_hook_event_directly(self):
+        event = {"action": "hook-event", "event": "post-tool", "session": "session-1",
+                 "refs": [["a/b", 42]], "timestamp": 100, "host": "herdr",
+                 "pane": "w1:p1", "socket": "/tmp/herdr.sock"}
+        self.assertEqual(self.worker.request(event), {"accepted": True})
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual([pr["number"] for pr in pr_tracker.load_prs(path)], [42])
+        target = {"host": "herdr", "pane": "w1:p1", "socket": "/tmp/herdr.sock", "session": "session-1"}
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.request(dict(target, action="hook-event", event="session-start", timestamp=100))
+            self.worker.request(dict(target, action="hook-event", event="session-end", timestamp=200))
+        self.assertIsNone(self.worker.lookup(target["socket"], target["pane"]))
 
     def test_desktop_publishes_and_clears_only_the_bound_terminal_on_each_core(self):
         first = {"host": "core", "socket": "/tmp/first.sock", "pane": "t1"}
@@ -261,6 +305,23 @@ class OwnershipTests(unittest.TestCase):
         self.assertIsNone(self.worker.lookup(target["socket"], "t1"))
         core.assert_called_once_with(target, "terminal.get")
 
+    def test_desktop_end_clears_label_even_before_terminal_exits(self):
+        target = {"host": "core", "socket": "/tmp/core.sock", "pane": "t1", "terminal": "t1"}
+        terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"}}
+        with mock.patch.object(pr_worker.CORE, "call", return_value=terminal) as core:
+            pr_worker.CORE.clear(target)
+        core.assert_has_calls([
+            mock.call(target, "terminal.get"),
+            mock.call(target, "terminal.label", labels={pr_core.LABEL: ""}),
+        ])
+
+    def test_herdr_clear_reports_missing_pane_as_already_cleared(self):
+        missing = subprocess.CalledProcessError(
+            1, ["herdr"], output=json.dumps({"error": {"code": "pane_not_found", "message": "pane not found"}}))
+        with mock.patch.object(pr_tracker, "report", side_effect=missing):
+            with self.assertRaises(pr_tracker.TargetNotFound):
+                pr_worker.HERDR.clear({"pane": "w1:p1", "socket": "/tmp/herdr.sock"})
+
     def test_desktop_snapshot_stays_bounded_and_preserves_the_total(self):
         prs = [{"repo": "a/b", "number": n, "title": "\U0001f680" * 256} for n in range(1, 100)]
         snapshot = pr_core.snapshot({"generation": "test"}, prs)
@@ -281,54 +342,21 @@ class OwnershipTests(unittest.TestCase):
                 {"agent": "copilot", "terminal_id": "42:start"},
                 {"agent": "copilot", "terminal_id": "43:start"},
         ]):
-            with mock.patch.dict(os.environ, {"REX_BLOCK": block, "REX_SERVER": server}, clear=True), \
-                 mock.patch.object(pr_tracker, "store_dir", return_value=self.worker.directory.parent):
+            def dispatch(request, **_kwargs):
+                return self.worker.request(request)
+
+            with mock.patch.dict(os.environ, {"REX_BLOCK": block, "REX_SERVER": server, "HERDR_ENV": "0",
+                                               "HERDR_PANE_ID": "", "HERDR_SOCKET_PATH": ""}), \
+                 mock.patch.object(pr_tracker, "store_dir", return_value=self.worker.directory.parent), \
+                 mock.patch.object(pr_tracker, "worker_request", side_effect=dispatch), \
+                 mock.patch.object(self.worker, "schedule") as schedule, \
+                 mock.patch.object(pr_worker.REX, "publish", return_value=True):
                 pr_tracker.handle_event("session-start", payload)
                 pr_tracker.handle_event("session-start", dict(payload, timestamp=200, sessionId="new-session"))
-            with mock.patch.object(self.worker, "schedule") as schedule:
-                with mock.patch.object(pr_worker.REX, "publish", return_value=True):
-                    self.worker.drain()
         binding = self.worker.lookup(canonical, block)
         self.assertEqual((binding["host"], binding["session"]), ("rex", "session-1"))
         schedule.assert_called_once_with("session-1")
         self.assertFalse(self.reports)
-
-    def test_rex_discovers_copilot_before_its_first_prompt(self):
-        server = "unix:///tmp/rex/server.sock"
-        copilot, shell = "block:12345678-1234-1234-1234-123456789abc", "block:22345678-1234-1234-1234-123456789abc"
-        canonical = pr_rex.location(server, copilot)["socket"]
-        lock = Path(os.environ["COPILOT_HOME"]) / "session-state" / "new-session" / "inuse.43.lock"
-        lock.write_text("43")
-        os.utime(lock, (5, 5))
-        stale = Path(os.environ["COPILOT_HOME"]) / "session-state" / "old-session" / "inuse.42.lock"
-        stale.write_text("42")
-        os.utime(stale, (9, 9))
-
-        def api(binding, method, args, session=None):
-            if method == "session.list":
-                return {"sessions": [{"session_id": "session:1"}]}
-            return {"blocks": [{"block_id": b, "creator_name": "com.superlogical.terminal", "label": "shell"}
-                               for b in (copilot, shell)]}
-
-        def inspect(target):
-            return {"agent": "copilot", "terminal_id": "42:start"} if target["pane"] == copilot else {}
-
-        with lock.with_suffix(".hold").open("w") as hold, \
-             mock.patch.dict(os.environ, {"REX_SERVER": server}), \
-             mock.patch.object(pr_worker.REX, "api", side_effect=api), \
-             mock.patch.object(pr_worker.REX, "inspect", side_effect=inspect), \
-             mock.patch.object(pr_rex, "child_pids", return_value=[43]) as children, \
-             mock.patch.object(pr_worker.REX, "publish", return_value=True) as publish, \
-             mock.patch.object(self.worker, "schedule"):
-            fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.worker.discover()
-            self.worker.discover()
-        binding = self.worker.lookup(canonical, copilot)
-        self.assertEqual((binding["session"], binding["timestamp"], binding["terminal"]),
-                         ("new-session", 5000, "42:start"))
-        self.assertIsNone(self.worker.lookup(canonical, shell))
-        publish.assert_called_once()
-        children.assert_called_once_with(42)
 
     def test_rex_inspects_a_block_in_its_own_session(self):
         target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")
@@ -757,7 +785,7 @@ class OwnershipTests(unittest.TestCase):
     def test_add_saves_before_a_failed_refresh(self):
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(self.event("session-1", 100))
-            pr_tracker.enqueue_event("post-tool", "session-1", 101, "w1:p1", "/tmp/herdr.sock", [("a/b", 3)])
+            self.worker.capture({"session": "session-1", "refs": [["a/b", 3]]})
         with mock.patch.object(pr_tracker, "reconcile", side_effect=ValueError("offline")), \
              mock.patch.object(pr_status, "fetch_statuses", side_effect=ValueError("offline")), \
              mock.patch.object(self.worker, "schedule"):
@@ -769,24 +797,39 @@ class OwnershipTests(unittest.TestCase):
 
 
 class WorkerIntegrationTests(unittest.TestCase):
-    def test_rex_discovery_failure_preserves_polling_and_retry_interval(self):
+    def test_worker_checks_panes_every_five_minutes_and_refreshes_every_fifteen(self):
         tracker = mock.MagicMock()
         tracker.bindings = {("socket", "pane"): {"host": "herdr", "session": "session-1"}}
-        tracker.discover.side_effect = FileNotFoundError("rex")
+        clock = [0.0]
+
+        class Stop:
+            def __init__(self):
+                self.waits = []
+
+            def wait(self, seconds):
+                self.waits.append(seconds)
+                clock[0] += seconds
+                return len(self.waits) > 4
+
+            def set(self):
+                pass
+
+        stop = Stop()
         with tempfile.TemporaryDirectory() as temporary, \
              mock.patch.dict(os.environ, {"XDG_STATE_HOME": temporary}), \
              mock.patch.object(pr_worker, "Tracker", return_value=tracker), \
              mock.patch.object(pr_worker, "Server"), \
              mock.patch.object(pr_worker.os, "chmod"), \
-             mock.patch.object(pr_worker.threading, "Event") as event, \
+             mock.patch.object(pr_worker.threading, "Event", return_value=stop), \
              mock.patch.object(pr_worker.threading, "Thread") as thread, \
-             mock.patch.object(pr_worker.time, "monotonic", side_effect=[0, 900, 901, 905]), \
              mock.patch("sys.stderr"):
-            event.return_value.wait.side_effect = [False, False, False, True]
-            thread.return_value.start.side_effect = lambda: thread.call_args.kwargs["target"]()
-            self.assertEqual(pr_worker.main(), 0)
+            with mock.patch.object(pr_worker.time, "monotonic", side_effect=lambda: clock[0]):
+                thread.return_value.start.side_effect = lambda: thread.call_args.kwargs["target"]()
+                self.assertEqual(pr_worker.main(), 0)
+        tracker.sweep.assert_has_calls([mock.call(), mock.call(), mock.call(), mock.call()])
         tracker.schedule.assert_called_once_with("session-1")
-        self.assertEqual(tracker.discover.call_count, 2)
+        self.assertEqual(stop.waits, [0, 300, 300, 300, 300])
+        tracker.discover.assert_not_called()
 
     def test_second_worker_does_not_read_state_before_acquiring_lock(self):
         with tempfile.TemporaryDirectory() as temporary, \
@@ -861,8 +904,9 @@ else:
                 self.fail("worker did not start")
 
             def hook(event, payload):
-                subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), event], input=json.dumps(payload),
-                               env=env, text=True, capture_output=True, check=True, timeout=5)
+                return subprocess.run([sys.executable, str(scripts / "pr_tracker.py"), event],
+                                      input=json.dumps(payload), env=env, text=True, capture_output=True,
+                                      timeout=5, check=True)
 
             worker = start_worker()
             socket_path = root / "herdr-copilot-prs" / "worker" / "worker.sock"
@@ -902,17 +946,17 @@ else:
 
             worker.terminate()
             worker.wait(timeout=10)
-            hook("post-tool", {"sessionId": "offline", "timestamp": 1002, "toolName": "bash",
-                               "toolArgs": {"command": "gh pr create"}, "toolResult": {
-                                   "resultType": "success",
-                                   "textResultForLlm": "https://github.com/acme/app/pull/2"}})
+            offline = hook("post-tool", {"sessionId": "offline", "timestamp": 1002, "toolName": "bash",
+                                         "toolArgs": {"command": "gh pr create"}, "toolResult": {
+                                             "resultType": "success",
+                                             "textResultForLlm": "https://github.com/acme/app/pull/2"}})
+            self.assertIn("tracker worker unavailable", offline.stderr)
             worker = start_worker()
             with mock.patch.dict(os.environ, env):
                 binding = pr_tracker.worker_request({"action": "lookup", "pane": "w1:p1",
                                                      "socket": "/tmp/fake.sock"})
             self.assertEqual(binding["session"], "session-1")
-            with mock.patch.dict(os.environ, env), pr_tracker.locked_store("offline") as path:
-                self.assertEqual(pr_tracker.load_prs(path)[0]["number"], 2)
+            self.assertFalse((root / "session-state" / "offline").joinpath("files").exists())
 
 
 if __name__ == "__main__":
