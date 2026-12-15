@@ -23,6 +23,25 @@ For Herdr Desktop on macOS or Linux:
 
 The worker publishes a bounded PR snapshot on the Core terminal. If the picker shows only part of the list, use `/copilot-pr-tracker:list` for the rest. The mod doesn't contact GitHub itself. For remote terminals, run the plugin and worker on the machine hosting Copilot; the mod stays on the desktop.
 
+### Show PRs in the Agents list
+
+Herdr installs mods into its own app home; it does not use Copilot's plugin installation path. Ask your Herdr agent to install `herdr-app/copilot-agents/` from a checkout of this repository, following its `RECIPE.md`. If you do not have a checkout, point the agent to that folder in the repository on GitHub, if it can access it. The agent should copy the mod to `~/.config/herdr-app/mods/copilot-agents/` (or `$HERDR_APP_HOME/mods/copilot-agents/`) without overwriting an existing mod, then run `herdr-app check` on it.
+
+To keep your current layout, first find its name with `herdr-app status`, then clone it under a new name:
+
+```sh
+herdr-app do layout.clone '{"name":"<current-layout>","as":"copilot-agents"}'
+```
+
+In the new layout file under `~/.config/herdr-app/layouts/` (or `$HERDR_APP_HOME/layouts/`), change only the block with `"id": "agents"` to use `"content": { "mod": "copilot-agents" }`. The chosen layout needs an Agents block; if it has none, choose one that does. Keep the rest of the layout unchanged. Then check the mod and switch to the copy if needed:
+
+```sh
+herdr-app check "${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods/copilot-agents"
+herdr-app do layout.switch '{"name":"copilot-agents"}'
+```
+
+The custom block groups agents by space or priority, keeps pinning and helper-terminal rows, and shows each Copilot terminal's tracked PRs. It replaces the built-in Agents block, so built-in search and collapsible helper controls aren't included. The worker publishes a size-bounded snapshot, so long lists may be incomplete; use `/copilot-pr-tracker:list` in that Copilot session to see every PR.
+
 ## Using with Herdr TUI
 
 The **Herdr TUI** Agents sidebar shows the first eight PRs for each Copilot session.
