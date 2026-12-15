@@ -25,12 +25,20 @@ The worker publishes a bounded PR snapshot on the Core terminal. If the picker s
 
 ### Show PRs in the Agents list
 
-To keep Herdr's native sidebar header, Spaces, and footer while showing PRs inline:
+Herdr installs mods into its own app home; it does not use Copilot's plugin installation path. Ask your Herdr agent to install `herdr-app/copilot-agents/` from a checkout of this repository, following its `RECIPE.md`. If you do not have a checkout, point the agent to that folder in the repository on GitHub, if it can access it. The agent should copy the mod to `~/.config/herdr-app/mods/copilot-agents/` (or `$HERDR_APP_HOME/mods/copilot-agents/`) without overwriting an existing mod, then run `herdr-app check` on it.
 
-1. Copy `herdr-app/copilot-agents/` from the plugin into `~/.config/herdr-app/mods/` (or `$HERDR_APP_HOME/mods/`). The existing `copilot-prs` mod is optional; both surfaces show the bounded snapshot.
-2. Clone Herdr's built-in layout: `herdr-app do layout.clone '{"name":"main","as":"copilot-agents"}'`.
-3. In `~/.config/herdr-app/layouts/copilot-agents.json` (or `$HERDR_APP_HOME/layouts/copilot-agents.json`), replace only the Agents block's mod with `copilot-agents`. Leave the `sheet-side` blocks for `top`, `spaces`, and `foot` unchanged.
-4. Check the mod with `herdr-app check ~/.config/herdr-app/mods/copilot-agents`, then select the cloned `copilot-agents` layout.
+To keep your current layout, first find its name with `herdr-app status`, then clone it under a new name:
+
+```sh
+herdr-app do layout.clone '{"name":"<current-layout>","as":"copilot-agents"}'
+```
+
+In the new layout file under `~/.config/herdr-app/layouts/` (or `$HERDR_APP_HOME/layouts/`), change only the block with `"id": "agents"` to use `"content": { "mod": "copilot-agents" }`. The chosen layout needs an Agents block; if it has none, choose one that does. Keep the rest of the layout unchanged. Then check the mod and switch to the copy if needed:
+
+```sh
+herdr-app check "${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods/copilot-agents"
+herdr-app do layout.switch '{"name":"copilot-agents"}'
+```
 
 The custom block groups agents by space or priority, keeps pinning and helper-terminal rows, and shows each Copilot terminal's tracked PRs. It replaces the built-in Agents block, so built-in search and collapsible helper controls aren't included. The worker publishes a size-bounded snapshot, so long lists may be incomplete; use `/copilot-pr-tracker:list` in that Copilot session to see every PR.
 
