@@ -5,7 +5,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import threading
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
@@ -32,9 +31,6 @@ def process_identity(pid):
 
 
 class RexAdapter:
-    def __init__(self):
-        self.panel_lock = threading.Lock()
-
     def api(self, binding, method, args, session=None):
         command = [os.environ.get("REX_BIN_PATH") or "rex", "--autostart=false", "-S", binding["socket"],
                    "api", "call"]
@@ -136,34 +132,29 @@ class RexAdapter:
         return {}
 
     def publish(self, binding, prs):
-        with self.panel_lock:
-            state_path, label = self.panel_path(binding)
-            name = None
-            try:
-                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=state_path.parent,
-                                                 delete=False) as output:
-                    name = output.name
-                    json.dump({"session": binding["session"], "prs": prs}, output)
-                    output.write("\n")
-                os.replace(name, state_path)
-            finally:
-                if name and os.path.exists(name):
-                    os.unlink(name)
-            _, panel = self.ensure_panel(binding, state_path, label)
-            binding["panel"] = panel
+        state_path, label = self.panel_path(binding)
+        name = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=state_path.parent,
+                                             delete=False) as output:
+                name = output.name
+                json.dump({"session": binding["session"], "prs": prs}, output)
+                output.write("\n")
+            os.replace(name, state_path)
+        finally:
+            if name and os.path.exists(name):
+                os.unlink(name)
+        _, panel = self.ensure_panel(binding, state_path, label)
+        binding["panel"] = panel
         return True
 
     def clear(self, binding):
-        with self.panel_lock:
-            state_path, label = self.panel_path(binding)
-            try:
-                state_path.unlink()
-            except FileNotFoundError:
-                pass
-            try:
-                session = self.session(binding)
-            except pr_tracker.TargetNotFound:
-                return
-            panel = self.panel_block(binding, session, label)
-            if panel:
-                self.api(binding, "block.close", {"block_id": panel}, session=session)
+        state_path, label = self.panel_path(binding)
+        state_path.unlink(missing_ok=True)
+        try:
+            session = self.session(binding)
+        except pr_tracker.TargetNotFound:
+            return
+        panel = self.panel_block(binding, session, label)
+        if panel:
+            self.api(binding, "block.close", {"block_id": panel}, session=session)

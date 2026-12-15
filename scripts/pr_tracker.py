@@ -570,13 +570,8 @@ def main(argv=None):
                 worker_request({"action": "hook-event", "event": "post-tool", "session": session,
                                 "timestamp": time.time_ns() // 1_000_000, "pane": target["pane"],
                                 "socket": target["socket"], "host": target["host"], "refs": [ref]}, timeout=25)
-            try:
-                result = worker_request(dict(target, action="refresh", session=session))
-                result["host"] = target["host"]
-            except ValueError as error:
-                if refs:
-                    raise ValueError(f"{error}; the PR was queued for the worker") from error
-                raise
+            result = worker_request(dict(target, action="refresh", session=session))
+            result["host"] = target["host"]
             for error in result.get("errors", []):
                 print(f"copilot-pr-tracker: {error}", file=sys.stderr)
         else:

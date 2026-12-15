@@ -232,6 +232,16 @@ class PersistenceTests(unittest.TestCase):
         self.assertFalse(path.exists())
 
 
+    def test_manual_add_preserves_refresh_error_after_capture(self):
+        with mock.patch.object(pr_tracker, "worker_request", side_effect=[
+                {"accepted": True}, ValueError("refresh timed out")]) as worker_request, \
+             mock.patch("sys.stderr") as stderr:
+            code, result = self.manual_command("add", "https://github.com/acme/app/pull/42")
+        self.assertEqual((code, result), (1, None))
+        self.assertEqual([call.args[0]["action"] for call in worker_request.call_args_list],
+                         ["hook-event", "refresh"])
+        self.assertIn("ValueError: refresh timed out", "".join(call.args[0] for call in stderr.write.call_args_list))
+
     def test_manual_commands_reject_bad_inputs_without_side_effects(self):
         cases = [
             (("list",), {"session": ""}, {}),

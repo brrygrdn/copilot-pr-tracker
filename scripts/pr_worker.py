@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import uuid
+from weakref import WeakValueDictionary
 
 import pr_core
 import pr_rex
@@ -17,6 +18,18 @@ import pr_tracker
 
 PANE_CHECK_INTERVAL = 300
 GITHUB_REFRESH_INTERVAL = 900
+UNREACHABLE_BINDING_TTL = 24 * 60 * 60
+
+
+def check_herdr_pane_error(error):
+    for output in (error.stderr, error.stdout):
+        try:
+            response = json.loads(output)
+        except (TypeError, ValueError):
+            continue
+        detail = response.get("error") if isinstance(response, dict) else None
+        if isinstance(detail, dict) and detail.get("code") == "pane_not_found":
+            raise pr_tracker.TargetNotFound(detail.get("message", "Herdr pane not found")) from error
 
 
 def pane_info(socket, pane):
@@ -25,13 +38,7 @@ def pane_info(socket, pane):
     try:
         result = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=5)
     except subprocess.CalledProcessError as error:
-        try:
-            response = json.loads(error.stdout)
-        except (TypeError, ValueError):
-            raise
-        detail = response.get("error")
-        if isinstance(detail, dict) and detail.get("code") == "pane_not_found":
-            raise pr_tracker.TargetNotFound(detail.get("message", "Herdr pane not found")) from error
+        check_herdr_pane_error(error)
         raise
     return json.loads(result.stdout)["result"]["pane"]
 
@@ -51,13 +58,7 @@ class HerdrAdapter:
         try:
             pr_tracker.report([], pane=binding["pane"], socket=binding["socket"])
         except subprocess.CalledProcessError as error:
-            try:
-                response = json.loads(error.stdout)
-            except (TypeError, ValueError):
-                raise
-            detail = response.get("error")
-            if isinstance(detail, dict) and detail.get("code") == "pane_not_found":
-                raise pr_tracker.TargetNotFound(detail.get("message", "Herdr pane not found")) from error
+            check_herdr_pane_error(error)
             raise
 
 
@@ -69,6 +70,7 @@ CORE = pr_core.CoreAdapter()
 class Tracker:
     def __init__(self):
         self.lock = threading.RLock()
+        self.pane_locks = WeakValueDictionary()
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
         self.status_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
         self.refresh_locks = {}
@@ -110,7 +112,58 @@ class Tracker:
     def lookup(self, socket, pane):
         with self.lock:
             binding = self.bindings.get((socket, pane))
-            return dict(binding) if binding else None
+            if not binding:
+                return None
+            return {name: value for name, value in binding.items() if name != "unreachable_since"}
+
+    def pane_lock(self, key):
+        with self.lock:
+            return self.pane_locks.setdefault(key, threading.Lock())
+
+    def replace_binding(self, key, binding):
+        with self.lock:
+            previous = self.bindings.get(key)
+            if binding is None:
+                del self.bindings[key]
+            else:
+                self.bindings[key] = binding
+            try:
+                self.persist()
+            except OSError:
+                if previous is None:
+                    del self.bindings[key]
+                else:
+                    self.bindings[key] = previous
+                raise
+            self.unavailable.discard(key)
+
+    def session_bindings(self, session):
+        with self.lock:
+            return [binding for binding in self.bindings.values() if binding["session"] == session]
+
+    def set_unreachable_since(self, binding, since):
+        with self.lock:
+            previous = binding.pop("unreachable_since", None)
+            if since is not None:
+                binding["unreachable_since"] = since
+            try:
+                self.persist()
+            except OSError:
+                binding.pop("unreachable_since", None)
+                if previous is not None:
+                    binding["unreachable_since"] = previous
+                raise
+
+    def note_unreachable(self, key, binding):
+        since = binding.get("unreachable_since")
+        now = time.time()
+        if since is not None and now - since >= UNREACHABLE_BINDING_TTL:
+            self.replace_binding(key, None)
+        else:
+            if since is None:
+                self.set_unreachable_since(binding, now)
+            with self.lock:
+                self.unavailable.add(key)
 
     def adapter(self, binding):
         if binding.get("host", "herdr") == "herdr":
@@ -126,13 +179,27 @@ class Tracker:
 
     def try_publish(self, binding, prs):
         try:
-            published = self.publish(binding, prs)
+            published = self.publish(dict(binding), prs)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
             print(f"copilot-pr-tracker: could not report pane: {pr_status.error_detail(error)}", file=sys.stderr)
             published = False
         if not published:
-            self.unavailable.add((binding["socket"], binding["pane"]))
+            with self.lock:
+                self.unavailable.add((binding["socket"], binding["pane"]))
         return published
+
+    def publish_current(self, binding):
+        key = (binding["socket"], binding["pane"])
+        with self.pane_lock(key):
+            with self.lock:
+                if self.bindings.get(key) is not binding:
+                    return None
+                if "unreachable_since" in binding:
+                    return False
+            # A capture or refresh may have saved a newer list while this pane was busy.
+            with pr_tracker.locked_store(binding["session"]) as path:
+                prs = pr_tracker.load_prs(path)
+            return self.try_publish(binding, prs)
 
     def start(self, event):
         session, socket, pane, timestamp = (event.get(k) for k in ("session", "socket", "pane", "timestamp"))
@@ -141,8 +208,9 @@ class Tracker:
                 or not isinstance(socket, str) or not socket or not isinstance(pane, str) or not pane
                 or type(timestamp) is not int or timestamp < 0):
             raise ValueError("invalid session start")
-        with self.lock:
-            old = self.bindings.get((socket, pane))
+        key = (socket, pane)
+        with self.pane_lock(key):
+            old = self.lookup(socket, pane)
             if old and timestamp <= old["timestamp"]:
                 return
             target = {"host": host, "socket": socket, "pane": pane}
@@ -158,19 +226,8 @@ class Tracker:
                        "terminal": terminal, "generation": uuid.uuid4().hex}
             with pr_tracker.locked_store(session) as path:
                 prs = pr_tracker.load_prs(path)
-            self.bindings[(socket, pane)] = binding
-            if host == "rex":
-                self.try_publish(binding, prs)
-            try:
-                self.persist()
-            except OSError:
-                if old:
-                    self.bindings[(socket, pane)] = old
-                else:
-                    del self.bindings[(socket, pane)]
-                raise
-            if host != "rex":
-                self.try_publish(binding, prs)
+                self.replace_binding(key, binding)
+            self.try_publish(binding, prs)
             self.schedule(session)
 
     def end(self, event):
@@ -180,21 +237,15 @@ class Tracker:
                 or type(timestamp) is not int or timestamp < 0):
             raise ValueError("invalid session end")
         key = (socket, pane)
-        with self.lock:
-            binding = self.bindings.get(key)
+        with self.pane_lock(key):
+            binding = self.lookup(socket, pane)
             if not binding or binding["session"] != session or timestamp < binding["timestamp"]:
                 return
             try:
                 self.adapter(binding).clear(binding)
             except pr_tracker.TargetNotFound:
                 pass
-            del self.bindings[key]
-            self.unavailable.discard(key)
-            try:
-                self.persist()
-            except OSError:
-                self.bindings[key] = binding
-                raise
+            self.replace_binding(key, None)
 
     def event(self, event):
         operation = event.get("event")
@@ -212,23 +263,22 @@ class Tracker:
         session, refs = event.get("session"), event.get("refs")
         if not isinstance(session, str) or not pr_tracker.SESSION_ID.fullmatch(session) or not isinstance(refs, list):
             raise ValueError("invalid capture")
-        with self.lock:
-            with pr_tracker.locked_store(session) as path:
-                prs = pr_tracker.load_prs(path)
-                known = {(p["repo"].lower(), p["number"]) for p in prs}
-                for ref in refs:
-                    if (not isinstance(ref, (list, tuple)) or len(ref) != 2 or not isinstance(ref[0], str)
-                            or not pr_tracker.REPOSITORY.fullmatch(ref[0]) or type(ref[1]) is not int or ref[1] < 1):
-                        raise ValueError("invalid PR reference")
-                    if (ref[0].lower(), ref[1]) not in known:
-                        prs.append({"repo": ref[0], "number": ref[1], "title": "", "base": "", "head": ""})
-                        known.add((ref[0].lower(), ref[1]))
-                pr_tracker.save_prs(path, prs)
-            bindings = [dict(b) for b in self.bindings.values() if b["session"] == session]
-            for binding in bindings:
-                self.try_publish(binding, prs)
-            if bindings:
-                self.schedule(session)
+        with pr_tracker.locked_store(session) as path:
+            prs = pr_tracker.load_prs(path)
+            known = {(p["repo"].lower(), p["number"]) for p in prs}
+            for ref in refs:
+                if (not isinstance(ref, (list, tuple)) or len(ref) != 2 or not isinstance(ref[0], str)
+                        or not pr_tracker.REPOSITORY.fullmatch(ref[0]) or type(ref[1]) is not int or ref[1] < 1):
+                    raise ValueError("invalid PR reference")
+                if (ref[0].lower(), ref[1]) not in known:
+                    prs.append({"repo": ref[0], "number": ref[1], "title": "", "base": "", "head": ""})
+                    known.add((ref[0].lower(), ref[1]))
+            pr_tracker.save_prs(path, prs)
+        bindings = self.session_bindings(session)
+        for binding in bindings:
+            self.publish_current(binding)
+        if bindings:
+            self.schedule(session)
 
     def schedule(self, session, *, join=False):
         key = session
@@ -290,9 +340,8 @@ class Tracker:
         return statuses, errors
 
     def refresh_once(self, session, requesting_binding=None):
-        with self.lock:
-            with pr_tracker.locked_store(session) as path:
-                snapshot = pr_tracker.load_prs(path)
+        with pr_tracker.locked_store(session) as path:
+            snapshot = pr_tracker.load_prs(path)
         refreshed = status_refreshed = True
         errors = []
         candidate = snapshot
@@ -319,51 +368,57 @@ class Tracker:
             for pr in candidate[:pr_tracker.SLOTS]:
                 status = statuses.get((pr["repo"].lower(), pr["number"]), "unknown")
                 pr["status"] = status if status in pr_tracker.STATUSES else "unknown"
-        with self.lock:
-            with pr_tracker.locked_store(session) as path:
-                if pr_tracker.load_prs(path) != snapshot:
-                    return False, False, ["PR list changed during refresh"]
-                if candidate != snapshot:
-                    pr_tracker.save_prs(path, candidate)
-            requester_updated = requesting_binding is None
-            for binding in [dict(b) for b in self.bindings.values() if b["session"] == session]:
-                published = self.try_publish(binding, candidate)
-                if binding == requesting_binding:
-                    requester_updated = published
-                if not published:
-                    errors.append(f"could not report PRs to Herdr pane {binding['pane']}")
-                    refreshed = status_refreshed = False
-            if not requester_updated:
-                errors.append("the requesting pane was not updated")
+        with pr_tracker.locked_store(session) as path:
+            if pr_tracker.load_prs(path) != snapshot:
+                return False, False, ["PR list changed during refresh"]
+            if candidate != snapshot:
+                pr_tracker.save_prs(path, candidate)
+        requester_updated = requesting_binding is None
+        for binding in self.session_bindings(session):
+            published = self.publish_current(binding)
+            if requesting_binding and binding["generation"] == requesting_binding["generation"]:
+                requester_updated = published
+            if published is False:
+                errors.append(f"could not report PRs to Herdr pane {binding['pane']}")
                 refreshed = status_refreshed = False
+        if not requester_updated:
+            errors.append("the requesting pane was not updated")
+            refreshed = status_refreshed = False
         return refreshed, status_refreshed, errors
 
     def sweep(self):
         with self.lock:
-            for key, binding in list(self.bindings.items()):
-                try:
-                    pane = self.adapter(binding).inspect(binding)
-                except pr_tracker.TargetNotFound:
-                    pane = {}
-                except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-                    self.unavailable.add(key)
+            bindings = list(self.bindings.items())
+        for key, binding in bindings:
+            try:
+                pane = self.adapter(binding).inspect(binding)
+            except pr_tracker.TargetNotFound:
+                pane = {}
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+                pane = None
+            with self.pane_lock(key):
+                with self.lock:
+                    if self.bindings.get(key) is not binding:
+                        continue
+                    recovering = key in self.unavailable
+                if pane is None:
+                    self.note_unreachable(key, binding)
                     continue
                 if pane.get("terminal_id") != binding["terminal"] or pane.get("agent") != "copilot":
                     if (binding.get("host") == "rex"
                             or pane.get("terminal_id") == binding["terminal"] and not pane.get("agent")):
                         if not self.try_publish_empty(binding):
+                            self.note_unreachable(key, binding)
                             continue
-                    del self.bindings[key]
-                    self.unavailable.discard(key)
-                    try:
-                        self.persist()
-                    except OSError:
-                        self.bindings[key] = binding
-                        raise
-                elif key in self.unavailable:
-                    self.unavailable.remove(key)
+                    self.replace_binding(key, None)
+                elif recovering:
+                    if "unreachable_since" in binding:
+                        self.set_unreachable_since(binding, None)
+                    with self.lock:
+                        self.unavailable.discard(key)
                     with pr_tracker.locked_store(binding["session"]) as path:
-                        self.try_publish(binding, pr_tracker.load_prs(path))
+                        prs = pr_tracker.load_prs(path)
+                    self.try_publish(binding, prs)
                     self.schedule(binding["session"])
 
     def try_publish_empty(self, binding):
@@ -383,7 +438,7 @@ class Tracker:
 
     def rex_request(self, action, binding, request):
         session = binding["session"]
-        with self.lock:
+        with self.pane_lock((binding["socket"], binding["pane"])):
             if self.lookup(binding["socket"], binding["pane"]) != binding:
                 raise ValueError("the active pane has changed; reopen the picker")
             self.check_binding(binding)
