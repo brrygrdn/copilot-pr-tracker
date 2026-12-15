@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -164,7 +165,7 @@ class OwnershipTests(unittest.TestCase):
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(event)
         missing = subprocess.CalledProcessError(
-            1, ["herdr"], output=json.dumps({"error": {"code": "pane_not_found", "message": "pane not found"}}))
+            1, ["herdr"], output="{}", stderr=json.dumps({"error": {"code": "pane_not_found"}}))
         self.pane.stop()
         with mock.patch.object(pr_worker.subprocess, "run", side_effect=missing):
             self.worker.sweep()
@@ -176,11 +177,124 @@ class OwnershipTests(unittest.TestCase):
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(event)
         unavailable = subprocess.CalledProcessError(
-            1, ["herdr"], output=json.dumps({"error": {"code": "unavailable", "message": "offline"}}))
+            1, ["herdr"], stderr=json.dumps({"error": {"code": "unavailable", "message": "offline"}}))
         self.pane.stop()
         with mock.patch.object(pr_worker.subprocess, "run", side_effect=unavailable):
             self.worker.sweep()
         self.assertEqual(self.worker.lookup(event["socket"], event["pane"])["session"], "session-1")
+        with mock.patch.object(self.worker, "schedule"), mock.patch.object(pr_worker.HERDR, "publish") as publish:
+            self.worker.capture({"session": "session-1", "refs": [["a/b", 1]]})
+        publish.assert_not_called()
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual([pr["number"] for pr in pr_tracker.load_prs(path)], [1])
+
+    def test_sweep_expires_an_unreachable_binding_after_a_day_even_across_restart(self):
+        event = self.event("session-1", 100)
+        key = (event["socket"], event["pane"])
+        prs = [{"repo": "a/b", "number": 1}]
+        with pr_tracker.locked_store(event["session"]) as path:
+            pr_tracker.save_prs(path, prs)
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+
+        with mock.patch.object(pr_worker.HERDR, "inspect", side_effect=OSError("offline")), \
+             mock.patch.object(pr_worker.HERDR, "clear") as clear, \
+             mock.patch.object(pr_worker.time, "time", return_value=1000) as clock:
+            self.worker.sweep()
+            restarted = pr_worker.Tracker()
+            self.addCleanup(restarted.close)
+            clock.return_value += 24 * 60 * 60 - 1
+            restarted.sweep()
+            self.assertIsNotNone(restarted.lookup(*key))
+            clock.return_value += 1
+            restarted.sweep()
+            self.assertIsNone(restarted.lookup(*key))
+            self.assertEqual(json.loads(restarted.bindings_path.read_text()), [])
+        clear.assert_not_called()
+        with pr_tracker.locked_store(event["session"]) as path:
+            self.assertEqual(pr_tracker.load_prs(path), prs)
+
+    def test_sweep_recovery_republishes_and_resets_the_outage_clock(self):
+        event = self.event("session-1", 100)
+        key = (event["socket"], event["pane"])
+        healthy = {"agent": "copilot", "terminal_id": "terminal-1"}
+        with mock.patch.object(self.worker, "schedule") as schedule, \
+             mock.patch.object(pr_worker.time, "time", return_value=1000) as clock, \
+             mock.patch.object(pr_worker.HERDR, "inspect", return_value=healthy) as inspect:
+            self.worker.start(event)
+            schedule.reset_mock()
+            inspect.side_effect = OSError("offline")
+            self.worker.sweep()
+            published = len(self.reports)
+            clock.return_value += 60
+            inspect.side_effect = None
+            self.worker.sweep()
+            self.assertEqual(len(self.reports), published + 1)
+            schedule.assert_called_once_with(event["session"])
+
+            inspect.side_effect = OSError("offline")
+            clock.return_value = 1000 + 24 * 60 * 60
+            self.worker.sweep()
+            self.assertIsNotNone(self.worker.lookup(*key))
+            clock.return_value += 24 * 60 * 60
+            self.worker.sweep()
+            self.assertIsNone(self.worker.lookup(*key))
+
+    def test_slow_inspection_does_not_block_requests_or_remove_a_replacement_binding(self):
+        slow = self.event("old-session", 100)
+        fast = dict(self.event("session-1", 100), pane="w1:p2")
+        replacement = self.event("new-session", 200)
+        entered, release = threading.Event(), threading.Event()
+
+        def inspect(socket, pane):
+            if pane == slow["pane"] and not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(5))
+                return {}
+            return {"agent": "copilot", "terminal_id": "terminal-1"}
+
+        with mock.patch.object(self.worker, "schedule"), ThreadPoolExecutor(max_workers=2) as threads:
+            self.worker.start(slow)
+            self.worker.start(fast)
+            with mock.patch.object(pr_worker, "pane_info", side_effect=inspect):
+                sweep = threads.submit(self.worker.sweep)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    lookup = threads.submit(self.worker.request, dict(fast, action="lookup"))
+                    self.assertEqual(lookup.result(timeout=2)["session"], fast["session"])
+                    threads.submit(self.worker.start, replacement).result(timeout=2)
+                finally:
+                    release.set()
+                sweep.result(timeout=5)
+
+        self.assertEqual(self.worker.lookup(slow["socket"], slow["pane"])["session"], replacement["session"])
+
+    def test_slow_cleanup_does_not_block_requests_for_another_pane(self):
+        slow = self.event("old-session", 100)
+        fast = dict(self.event("session-1", 100), pane="w1:p2")
+        entered, release = threading.Event(), threading.Event()
+
+        def inspect(socket, pane):
+            return {"agent": None if pane == slow["pane"] else "copilot", "terminal_id": "terminal-1"}
+
+        def clear(binding):
+            entered.set()
+            self.assertTrue(release.wait(5))
+
+        with mock.patch.object(self.worker, "schedule"), ThreadPoolExecutor(max_workers=2) as threads:
+            self.worker.start(slow)
+            self.worker.start(fast)
+            with mock.patch.object(pr_worker, "pane_info", side_effect=inspect), \
+                 mock.patch.object(pr_worker.HERDR, "clear", side_effect=clear):
+                sweep = threads.submit(self.worker.sweep)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    lookup = threads.submit(self.worker.request, dict(fast, action="lookup"))
+                    self.assertEqual(lookup.result(timeout=2)["session"], fast["session"])
+                finally:
+                    release.set()
+                sweep.result(timeout=5)
+        self.assertIsNone(self.worker.lookup(slow["socket"], slow["pane"]))
 
     def test_rex_clear_treats_a_missing_pane_as_already_cleared(self):
         target = pr_rex.location("unix:///tmp/rex/server.sock",
@@ -316,11 +430,13 @@ class OwnershipTests(unittest.TestCase):
         ])
 
     def test_herdr_clear_reports_missing_pane_as_already_cleared(self):
-        missing = subprocess.CalledProcessError(
-            1, ["herdr"], output=json.dumps({"error": {"code": "pane_not_found", "message": "pane not found"}}))
-        with mock.patch.object(pr_tracker, "report", side_effect=missing):
-            with self.assertRaises(pr_tracker.TargetNotFound):
-                pr_worker.HERDR.clear({"pane": "w1:p1", "socket": "/tmp/herdr.sock"})
+        payload = json.dumps({"error": {"code": "pane_not_found", "message": "pane not found"}})
+        for stream in ("output", "stderr"):
+            with self.subTest(stream=stream):
+                missing = subprocess.CalledProcessError(1, ["herdr"], **{stream: payload})
+                with mock.patch.object(pr_tracker, "report", side_effect=missing):
+                    with self.assertRaisesRegex(pr_tracker.TargetNotFound, "pane not found"):
+                        pr_worker.HERDR.clear({"pane": "w1:p1", "socket": "/tmp/herdr.sock"})
 
     def test_desktop_snapshot_stays_bounded_and_preserves_the_total(self):
         prs = [{"repo": "a/b", "number": n, "title": "\U0001f680" * 256} for n in range(1, 100)]

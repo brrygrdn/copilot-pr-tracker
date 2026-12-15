@@ -105,6 +105,8 @@ Use the same `HOME`, `COPILOT_HOME`, and `XDG_STATE_HOME` for the worker and Cop
 
 The hooks send session and PR events directly to the worker; they are not queued if it is stopped. Keep the worker running to capture new PRs. It checks tracked panes every five minutes and refreshes PRs on session start or resume, when it captures a PR, and every 15 minutes. It fetches statuses for the first eight PRs; later entries may show `unknown`. If a visible PR unexpectedly shows `unknown` or `checks-unknown`, try refreshing and check the worker log if it persists.
 
+If a host stops responding, the worker retries on the next pane check. After 24 hours of failed checks, it drops the binding but keeps the PR list. Resume the Copilot session to reattach the pane.
+
 <details>
 <summary>macOS: run at login with launchd</summary>
 
