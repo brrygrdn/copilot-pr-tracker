@@ -23,6 +23,17 @@ For Herdr Desktop on macOS or Linux:
 
 The worker publishes a bounded PR snapshot on the Core terminal. If the picker shows only part of the list, use `/copilot-pr-tracker:list` for the rest. The mod doesn't contact GitHub itself. For remote terminals, run the plugin and worker on the machine hosting Copilot; the mod stays on the desktop.
 
+### Show PRs in the Agents list
+
+To keep Herdr's native sidebar header, Spaces, and footer while showing PRs inline:
+
+1. Copy `herdr-app/copilot-agents/` from the plugin into `~/.config/herdr-app/mods/` (or `$HERDR_APP_HOME/mods/`). The existing `copilot-prs` mod is optional; both surfaces show the bounded snapshot.
+2. Clone Herdr's built-in layout: `herdr-app do layout.clone '{"name":"main","as":"copilot-agents"}'`.
+3. In `~/.config/herdr-app/layouts/copilot-agents.json` (or `$HERDR_APP_HOME/layouts/copilot-agents.json`), replace only the Agents block's mod with `copilot-agents`. Leave the `sheet-side` blocks for `top`, `spaces`, and `foot` unchanged.
+4. Check the mod with `herdr-app check ~/.config/herdr-app/mods/copilot-agents`, then select the cloned `copilot-agents` layout.
+
+The custom block groups agents by space or priority, keeps pinning and helper-terminal rows, and shows each Copilot terminal's tracked PRs. It replaces the built-in Agents block, so built-in search and collapsible helper controls aren't included. The worker publishes a size-bounded snapshot, so long lists may be incomplete; use `/copilot-pr-tracker:list` in that Copilot session to see every PR.
+
 ## Using with Herdr TUI
 
 The **Herdr TUI** Agents sidebar shows the first eight PRs for each Copilot session.
