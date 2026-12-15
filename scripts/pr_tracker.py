@@ -36,6 +36,10 @@ STATUS_COLORS = {"review": "38;2;38;139;210", "ready": "38;2;133;153;0", "mergin
 NETWORK_BUDGET = 20
 
 
+class TargetNotFound(ValueError):
+    pass
+
+
 def is_gh_pr_create(command):
     lines = command.splitlines(keepends=True)
     code = []
@@ -161,45 +165,21 @@ def session_root():
     return (Path(home) if home else Path.home() / ".copilot") / "session-state"
 
 
-def process_session(pids):
-    """Return the session one of these Copilot processes holds open and when it opened it, in ms."""
-    locks = []
-    for pid in pids:
-        for lock in session_root().glob(f"*/inuse.{pid}.lock"):
-            if not SESSION_ID.fullmatch(lock.parent.name):
-                continue
-            try:
-                with lock.with_suffix(".hold").open("rb") as hold:
-                    try:
-                        # Only .hold is OS-locked; .lock files can outlive their process.
-                        fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        locks.append((lock.stat().st_mtime_ns // 1_000_000, lock.parent.name))
-            except FileNotFoundError:
-                continue
-    if not locks:
-        return None, None
-    timestamp, session = max(locks)
-    return session, timestamp
-
-
 @contextmanager
 def locked_store(session, migrate=True):
     session_path = session_dir(session)
-    directory = store_dir()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    directory.chmod(0o700)
-    fd = os.open(directory / f"{session}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    if not session_path.is_dir():
+        raise FileNotFoundError(f"Copilot session {session} does not exist")
+    files = session_path / "files"
+    files.mkdir(mode=0o700, exist_ok=True)
+    # Kept with the session so Copilot's session cleanup removes it.
+    fd = os.open(files / "copilot-pr-tracker.lock", os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(fd, "r+") as lock:
         os.fchmod(lock.fileno(), 0o600)
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        if not session_path.is_dir():
-            raise FileNotFoundError(f"Copilot session {session} does not exist")
-        files = session_path / "files"
         path = files / "copilot-pr-tracker.json"
-        legacy = directory / f"{session}.json"
+        legacy = store_dir() / f"{session}.json"
         if migrate:
-            files.mkdir(mode=0o700, exist_ok=True)
             if legacy.exists():
                 if not path.exists():
                     save_prs(path, load_prs(legacy))
@@ -430,29 +410,11 @@ def handle_event(event, payload):
         owner = current.get("terminal_id")
         if current.get("agent") != "copilot" or not owner:
             raise ValueError("could not identify the Copilot process in Rex")
-    enqueue_event(event, session, timestamp, target["pane"], target["socket"], refs,
-                  host=target["host"], owner=owner)
-
-
-def enqueue_event(event, session, timestamp, pane, socket_path, refs, *, host="herdr", owner=None):
-    queue = store_dir() / "worker" / "events"
-    queue.mkdir(mode=0o700, parents=True, exist_ok=True)
-    queue.parent.parent.chmod(0o700)
-    queue.parent.chmod(0o700)
-    queue.chmod(0o700)
-    data = {"event": event, "host": host, "session": session, "timestamp": timestamp,
-            "pane": pane, "socket": socket_path, "refs": refs}
+    data = {"action": "hook-event", "event": event, "session": session, "timestamp": timestamp,
+            "pane": target["pane"], "socket": target["socket"], "host": target["host"], "refs": refs}
     if owner:
         data["owner"] = owner
-    name = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=queue, delete=False) as output:
-            name = output.name
-            json.dump(data, output)
-        os.replace(name, queue / f"{time.time_ns()}-{Path(name).name}.json")
-    finally:
-        if name and os.path.exists(name):
-            os.unlink(name)
+    worker_request(data, timeout=25)
 
 
 def worker_request(request, timeout=150):
@@ -601,14 +563,13 @@ def main(argv=None):
             target = current_location()
             if not target:
                 raise ValueError("run this command inside Herdr or Rex")
-            refs = []
             if args.command == "add":
                 ref = parse_pr_url(args.url)
                 if not ref:
                     raise ValueError("expected a github.com PR URL: https://github.com/owner/repo/pull/123")
-                refs.append(ref)
-                enqueue_event("post-tool", session, time.time_ns() // 1_000_000,
-                              target["pane"], target["socket"], refs, host=target["host"])
+                worker_request({"action": "hook-event", "event": "post-tool", "session": session,
+                                "timestamp": time.time_ns() // 1_000_000, "pane": target["pane"],
+                                "socket": target["socket"], "host": target["host"], "refs": [ref]}, timeout=25)
             try:
                 result = worker_request(dict(target, action="refresh", session=session))
                 result["host"] = target["host"]
@@ -624,7 +585,7 @@ def main(argv=None):
         print(json.dumps(result, indent=2))
         return 0 if result.get("refreshed", True) and result.get("statusRefreshed", True) else 1
     except Exception as error:
-        message = "could not update PR metadata" if hook else str(error)
+        message = str(error)
         print(f"copilot-pr-tracker: {type(error).__name__}: {message}", file=sys.stderr)
         return 0 if hook else 1
 

@@ -9,6 +9,8 @@ import threading
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
+import pr_tracker
+
 
 BLOCK_ID = re.compile(r"block:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
@@ -27,19 +29,6 @@ def process_identity(pid):
                             timeout=2, env=dict(os.environ, LC_ALL="C", TZ="UTC"))
     started = result.stdout.strip()
     return f"{pid}:{started}" if result.returncode == 0 and started else None
-
-
-def child_pids(pid):
-    result = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, timeout=2)
-    return [int(child) for child in result.stdout.split()]
-
-
-def local_server():
-    if os.environ.get("REX_SERVER"):
-        return os.environ["REX_SERVER"]
-    # shortcut: only Rex's macOS socket is known, add other platforms' paths when Rex runs there.
-    path = Path.home() / "Library" / "Application Support" / "rex" / "server.sock"
-    return "unix://" + quote(str(path)) if path.exists() else None
 
 
 class RexAdapter:
@@ -74,7 +63,7 @@ class RexAdapter:
             target = item.get("target", {})
             if item.get("status") == "resolved" and target.get("kind") == "session":
                 return target["session_id"]
-        raise ValueError("could not resolve the Rex session for the Copilot block")
+        raise pr_tracker.TargetNotFound("Rex pane or session not found")
 
     def panel_block(self, binding, session, label):
         view = self.api(binding, "session.view", {}, session=session)
@@ -86,7 +75,8 @@ class RexAdapter:
         return None
 
     def ensure_panel(self, binding, state_path, label):
-        session = binding.get("rex_session") or self.session(binding)
+        # Resolved each time because the user can move a block to another Rex session.
+        session = self.session(binding)
         panel = self.panel_block(binding, session, label)
         if panel:
             return session, panel
@@ -145,14 +135,6 @@ class RexAdapter:
                 break
         return {}
 
-    def terminals(self, server):
-        binding = {"socket": server}
-        for session in self.api(binding, "session.list", {}).get("sessions", []):
-            for block in self.api(binding, "session.list_blocks", {}, session=session["session_id"]).get("blocks", []):
-                if (block.get("creator_name") == "com.superlogical.terminal"
-                        and not block.get("label", "").startswith("Copilot PRs")):
-                    yield location(server, block["block_id"])
-
     def publish(self, binding, prs):
         with self.panel_lock:
             state_path, label = self.panel_path(binding)
@@ -167,8 +149,7 @@ class RexAdapter:
             finally:
                 if name and os.path.exists(name):
                     os.unlink(name)
-            session, panel = self.ensure_panel(binding, state_path, label)
-            binding["rex_session"] = session
+            _, panel = self.ensure_panel(binding, state_path, label)
             binding["panel"] = panel
         return True
 
@@ -179,7 +160,10 @@ class RexAdapter:
                 state_path.unlink()
             except FileNotFoundError:
                 pass
-            session = binding.get("rex_session") or self.session(binding)
+            try:
+                session = self.session(binding)
+            except pr_tracker.TargetNotFound:
+                return
             panel = self.panel_block(binding, session, label)
             if panel:
                 self.api(binding, "block.close", {"block_id": panel}, session=session)

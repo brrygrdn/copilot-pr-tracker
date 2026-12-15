@@ -90,13 +90,15 @@ class StackTests(unittest.TestCase):
 
 class PersistenceTests(unittest.TestCase):
     def test_hook_does_not_repair_herdr_identity_or_run_network_work(self):
-        with mock.patch.object(pr_tracker, "reconcile") as reconcile, \
+        with mock.patch.object(pr_tracker, "worker_request", return_value={"accepted": True}) as request, \
+             mock.patch.object(pr_tracker, "reconcile") as reconcile, \
              mock.patch.object(pr_status, "fetch_statuses") as statuses:
             pr_tracker.handle_event("session-start", {"sessionId": "session-1", "timestamp": 100})
         reconcile.assert_not_called()
         statuses.assert_not_called()
         self.command.assert_not_called()
-        self.assertEqual(len(list((self.directory / "worker" / "events").glob("*.json"))), 1)
+        self.assertEqual(request.call_args.args[0]["action"], "hook-event")
+        self.assertFalse((self.directory / "worker" / "events").exists())
 
     def test_unordered_start_cannot_claim_a_pane(self):
         with self.assertRaises(ValueError):
@@ -221,18 +223,13 @@ class PersistenceTests(unittest.TestCase):
         self.refresh.assert_not_called()
         self.stacks.assert_not_called()
 
-    def test_manual_add_is_queued_when_the_worker_is_offline(self):
+    def test_manual_add_reports_failure_when_the_worker_is_offline(self):
         with mock.patch("sys.stderr"):
             code, result = self.manual_command("add", "https://github.com/acme/app/pull/42")
         self.assertEqual(code, 1)
         self.assertIsNone(result)
-        worker = pr_worker.Tracker()
-        try:
-            worker.drain()
-        finally:
-            worker.close()
         path = Path(self.temporary.name) / "session-state/session-1/files/copilot-pr-tracker.json"
-        self.assertEqual(json.loads(path.read_text())[0]["number"], 42)
+        self.assertFalse(path.exists())
 
 
     def test_manual_commands_reject_bad_inputs_without_side_effects(self):
@@ -423,39 +420,38 @@ class PickerTests(unittest.TestCase):
 
 
 class ConcurrentHooksTests(unittest.TestCase):
-    def test_concurrent_events_preserve_all_prs(self):
+    def test_concurrent_hooks_preserve_all_prs_through_worker_socket(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for name in ("herdr", "gh"):
-                tool = root / name
-                tool.write_text("#!/bin/sh\nexit 0\n" if name == "herdr" else "#!/bin/sh\nexit 1\n")
-                tool.chmod(0o700)
+            scripts = Path(pr_tracker.__file__).parent
             env = dict(os.environ, XDG_STATE_HOME=str(root), COPILOT_HOME=str(root),
-                       HERDR_ENV="1", HERDR_PANE_ID="test:pane",
-                       HERDR_SOCKET_PATH="/tmp/herdr.sock", HERDR_BIN_PATH=str(root / "herdr"),
-                       PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
+                       HERDR_ENV="1", HERDR_PANE_ID="test:pane", HERDR_SOCKET_PATH="/tmp/herdr.sock")
             (root / "session-state/concurrent").mkdir(parents=True)
-            script = Path(pr_tracker.__file__)
+            worker = subprocess.Popen([sys.executable, str(scripts / "pr_worker.py")], env=env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(lambda: worker.poll() is None and (worker.terminate(), worker.wait(timeout=10)))
+            socket_path = root / "herdr-copilot-prs" / "worker" / "worker.sock"
+            for _ in range(100):
+                if worker.poll() is not None:
+                    self.fail(f"worker exited: {worker.returncode}")
+                if socket_path.exists():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(socket_path.exists(), "worker did not start")
+            script = scripts / "pr_tracker.py"
             processes = []
             for number in range(1, 13):
                 event = shell_event("gh pr create", f"https://github.com/acme/app/pull/{number}")
                 event["sessionId"] = "concurrent"
-                process = subprocess.Popen([sys.executable, str(script), "post-tool"], env=env,
-                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           text=True)
+                process = subprocess.Popen(
+                    [sys.executable, str(script), "post-tool"], env=env, stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 process.stdin.write(json.dumps(event))
                 process.stdin.close()
                 processes.append(process)
             for process in processes:
-                self.assertEqual(process.wait(timeout=20), 0)
-                process.stdout.close()
-                process.stderr.close()
-            with mock.patch.dict(os.environ, env):
-                worker = pr_worker.Tracker()
-                try:
-                    worker.drain()
-                finally:
-                    worker.close()
+                _stdout, stderr = process.communicate(timeout=20)
+                self.assertEqual(process.returncode, 0, stderr)
             data = json.loads((root / "session-state/concurrent/files/copilot-pr-tracker.json").read_text())
             self.assertEqual({pr["number"] for pr in data}, set(range(1, 13)))
 

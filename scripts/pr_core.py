@@ -67,5 +67,5 @@ class CoreAdapter:
 
     def clear(self, binding):
         terminal = self.inspect(binding)
-        if terminal.get("terminal_id") == binding["terminal"] and not terminal.get("agent"):
+        if terminal.get("terminal_id") == binding["terminal"]:
             self.call(binding, "terminal.label", labels={LABEL: ""})

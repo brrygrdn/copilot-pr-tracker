@@ -15,10 +15,24 @@ import pr_status
 import pr_tracker
 
 
+PANE_CHECK_INTERVAL = 300
+GITHUB_REFRESH_INTERVAL = 900
+
+
 def pane_info(socket, pane):
     env = dict(os.environ, HERDR_ENV="1", HERDR_SOCKET_PATH=socket)
     command = [os.environ.get("HERDR_BIN_PATH") or "herdr", "pane", "get", pane]
-    result = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=5)
+    try:
+        result = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=5)
+    except subprocess.CalledProcessError as error:
+        try:
+            response = json.loads(error.stdout)
+        except (TypeError, ValueError):
+            raise
+        detail = response.get("error")
+        if isinstance(detail, dict) and detail.get("code") == "pane_not_found":
+            raise pr_tracker.TargetNotFound(detail.get("message", "Herdr pane not found")) from error
+        raise
     return json.loads(result.stdout)["result"]["pane"]
 
 
@@ -34,7 +48,17 @@ class HerdrAdapter:
         return True
 
     def clear(self, binding):
-        pr_tracker.report([], pane=binding["pane"], socket=binding["socket"])
+        try:
+            pr_tracker.report([], pane=binding["pane"], socket=binding["socket"])
+        except subprocess.CalledProcessError as error:
+            try:
+                response = json.loads(error.stdout)
+            except (TypeError, ValueError):
+                raise
+            detail = response.get("error")
+            if isinstance(detail, dict) and detail.get("code") == "pane_not_found":
+                raise pr_tracker.TargetNotFound(detail.get("message", "Herdr pane not found")) from error
+            raise
 
 
 HERDR = HerdrAdapter()
@@ -45,12 +69,10 @@ CORE = pr_core.CoreAdapter()
 class Tracker:
     def __init__(self):
         self.lock = threading.RLock()
-        self.queue_lock = threading.Lock()
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
         self.status_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
         self.refresh_locks = {}
         self.jobs = {}
-        self.event_retry = {}
         self.directory = pr_tracker.store_dir() / "worker"
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.directory.parent.chmod(0o700)
@@ -152,8 +174,39 @@ class Tracker:
             self.schedule(session)
 
     def end(self, event):
-        # shortcut: ends lack activation IDs, use them when Copilot provides one.
-        return
+        session, socket, pane, timestamp = (event.get(k) for k in ("session", "socket", "pane", "timestamp"))
+        if (not isinstance(session, str) or not pr_tracker.SESSION_ID.fullmatch(session)
+                or not isinstance(socket, str) or not socket or not isinstance(pane, str) or not pane
+                or type(timestamp) is not int or timestamp < 0):
+            raise ValueError("invalid session end")
+        key = (socket, pane)
+        with self.lock:
+            binding = self.bindings.get(key)
+            if not binding or binding["session"] != session or timestamp < binding["timestamp"]:
+                return
+            try:
+                self.adapter(binding).clear(binding)
+            except pr_tracker.TargetNotFound:
+                pass
+            del self.bindings[key]
+            self.unavailable.discard(key)
+            try:
+                self.persist()
+            except OSError:
+                self.bindings[key] = binding
+                raise
+
+    def event(self, event):
+        operation = event.get("event")
+        if operation == "session-start":
+            self.start(event)
+        elif operation == "session-end":
+            self.end(event)
+        elif operation == "post-tool":
+            self.capture(event)
+        else:
+            raise ValueError("invalid event")
+        return {"accepted": True}
 
     def capture(self, event):
         session, refs = event.get("session"), event.get("refs")
@@ -285,35 +338,13 @@ class Tracker:
                 refreshed = status_refreshed = False
         return refreshed, status_refreshed, errors
 
-    def drain(self):
-        queue = self.directory / "events"
-        with self.queue_lock:
-            for path in sorted(queue.glob("*.json")):
-                if self.event_retry.get(path, 0) > time.monotonic():
-                    continue
-                try:
-                    event = json.loads(path.read_text(encoding="utf-8"))
-                    operation = event.pop("event")
-                    if operation == "session-start":
-                        self.start(event)
-                    elif operation == "session-end":
-                        self.end(event)
-                    elif operation == "post-tool":
-                        self.capture(event)
-                    else:
-                        raise ValueError("invalid event")
-                    path.unlink()
-                    self.event_retry.pop(path, None)
-                except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-                    self.event_retry[path] = time.monotonic() + 5
-                    print(f"copilot-pr-tracker: event processing failed: {pr_status.error_detail(error)}",
-                          file=sys.stderr)
-
     def sweep(self):
         with self.lock:
             for key, binding in list(self.bindings.items()):
                 try:
                     pane = self.adapter(binding).inspect(binding)
+                except pr_tracker.TargetNotFound:
+                    pane = {}
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
                     self.unavailable.add(key)
                     continue
@@ -335,30 +366,11 @@ class Tracker:
                         self.try_publish(binding, pr_tracker.load_prs(path))
                     self.schedule(binding["session"])
 
-    def discover(self):
-        # Copilot defers its sessionStart hook to the first prompt, so find new Copilot blocks directly.
-        server = pr_rex.local_server()
-        if not server:
-            return
-        for target in REX.terminals(server):
-            if self.lookup(target["socket"], target["pane"]):
-                continue
-            try:
-                terminal = REX.inspect(target).get("terminal_id")
-                if not terminal:
-                    continue
-                pid = int(terminal.split(":", 1)[0])
-                # The Copilot launcher runs the session in a child process, which holds the lock.
-                session, timestamp = pr_tracker.process_session([pid, *pr_rex.child_pids(pid)])
-                if session:
-                    self.start({**target, "session": session, "timestamp": timestamp, "owner": terminal})
-            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-                print(f"copilot-pr-tracker: could not discover Rex block {target['pane']}: "
-                      f"{pr_status.error_detail(error)}", file=sys.stderr)
-
     def try_publish_empty(self, binding):
         try:
             self.adapter(binding).clear(binding)
+            return True
+        except pr_tracker.TargetNotFound:
             return True
         except (OSError, subprocess.SubprocessError, ValueError) as error:
             print(f"copilot-pr-tracker: could not clear pane: {pr_status.error_detail(error)}", file=sys.stderr)
@@ -390,8 +402,9 @@ class Tracker:
             return {"url": f"https://github.com/{ref[0]}/pull/{ref[1]}"}
 
     def request(self, request):
-        self.drain()
         action = request.get("action")
+        if action == "hook-event":
+            return self.event(request)
         socket, pane = request.get("socket"), request.get("pane")
         binding = self.lookup(socket, pane)
         if not binding or binding["host"] != request.get("host", "herdr"):
@@ -418,7 +431,7 @@ class Tracker:
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
-        self.request.settimeout(10)
+        self.request.settimeout(25)
         try:
             request = json.loads(self.rfile.readline(262145))
             if not isinstance(request, dict):
@@ -454,24 +467,22 @@ def main():
         stop = threading.Event()
 
         def watch():
-            next_sweep, next_poll = 0, time.monotonic() + 900
-            while not stop.wait(0.5):
+            now = time.monotonic()
+            next_sweep, next_poll = now, now + GITHUB_REFRESH_INTERVAL
+            while True:
+                delay = max(0, min(next_sweep, next_poll) - time.monotonic())
+                if stop.wait(delay):
+                    return
                 try:
-                    tracker.drain()
                     now = time.monotonic()
                     if now >= next_sweep:
+                        next_sweep = now + PANE_CHECK_INTERVAL
                         tracker.sweep()
-                        try:
-                            tracker.discover()
-                        except Exception as error:
-                            print(f"copilot-pr-tracker: Rex discovery failed: "
-                                  f"{pr_status.error_detail(error)}", file=sys.stderr)
-                        next_sweep = now + 5
                     if now >= next_poll:
                         with tracker.lock:
                             for session in {binding["session"] for binding in tracker.bindings.values()}:
                                 tracker.schedule(session)
-                        next_poll = now + 900
+                        next_poll = now + GITHUB_REFRESH_INTERVAL
                 except Exception as error:
                     print(f"copilot-pr-tracker: worker loop failed: {pr_status.error_detail(error)}", file=sys.stderr)
 
