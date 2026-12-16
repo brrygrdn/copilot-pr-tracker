@@ -6,7 +6,7 @@ import socket
 
 LABEL = "copilot-pr-tracker.prs"
 MAX_LABEL_BYTES = 32 * 1024
-TERMINAL_ID = re.compile(r"t[0-9a-f]+")
+TERMINAL_ID = re.compile(r"t[0-9a-z]+")
 
 
 def location():
