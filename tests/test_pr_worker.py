@@ -1,6 +1,7 @@
 import fcntl
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -27,7 +28,7 @@ class OwnershipTests(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": state.name, "COPILOT_HOME": state.name})
         env.start()
         self.addCleanup(env.stop)
-        for session in ("session-1", "old-session", "new-session", "same-session"):
+        for session in ("session-1", "session-2", "old-session", "new-session", "same-session"):
             (Path(state.name) / "session-state" / session).mkdir(parents=True)
         self.reports = []
         self.pane = mock.patch.object(
@@ -209,6 +210,20 @@ class OwnershipTests(unittest.TestCase):
                     self.assertTrue(result["refreshed"], result["errors"])
                     self.assertTrue(result["statusRefreshed"], result["errors"])
                     self.assertEqual(result["prs"], prs)
+
+    def test_missing_session_does_not_stop_recovery_of_other_bindings(self):
+        first, second = self.event("session-1", 100), dict(self.event("session-2", 100), pane="w1:p2")
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(first)
+            self.worker.start(second)
+        restarted = pr_worker.Tracker()
+        self.addCleanup(restarted.close)
+        shutil.rmtree(pr_tracker.session_dir("session-1"))
+        with mock.patch.object(restarted, "schedule") as schedule:
+            restarted.sweep()
+        self.assertIsNone(restarted.lookup(first["socket"], first["pane"]))
+        self.assertEqual(restarted.lookup(second["socket"], second["pane"])["session"], "session-2")
+        schedule.assert_called_once_with("session-2")
 
     def test_sweep_forgets_herdr_binding_when_pane_is_missing(self):
         event = self.event("session-1", 100)
