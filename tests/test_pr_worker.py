@@ -27,7 +27,7 @@ class OwnershipTests(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": state.name, "COPILOT_HOME": state.name})
         env.start()
         self.addCleanup(env.stop)
-        for session in ("session-1", "old-session", "new-session", "same-session"):
+        for session in ("session-1", "session-2", "old-session", "new-session", "same-session"):
             (Path(state.name) / "session-state" / session).mkdir(parents=True)
         self.reports = []
         self.pane = mock.patch.object(
@@ -715,9 +715,72 @@ class OwnershipTests(unittest.TestCase):
     def test_refresh_request_checks_pane_ownership(self):
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(self.event("session-1", 100))
+        binding = self.worker.lookup("/tmp/herdr.sock", "w1:p1")
         with self.assertRaisesRegex(ValueError, "different Copilot session"):
-            self.worker.request({"action": "refresh", "socket": "/tmp/herdr.sock", "pane": "w1:p1",
-                                 "session": "session-2"})
+            with mock.patch.object(self.worker, "schedule"):
+                self.worker.request({"action": "refresh", "socket": "/tmp/herdr.sock", "pane": "w1:p1",
+                                     "session": "session-2"})
+        self.assertEqual(self.worker.lookup("/tmp/herdr.sock", "w1:p1"), binding)
+
+    def test_refresh_restores_a_binding_when_the_start_hook_was_missed(self):
+        requests = [
+            {"host": pr_worker.HERDR_TUI_HOST, "socket": "/tmp/herdr.sock", "pane": "w1:p1"},
+            {"host": pr_worker.HERDR_CORE_HOST, "socket": "/tmp/core.sock", "pane": "t1"},
+        ]
+        terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"}}
+        prs = [{"repo": "a/b", "number": 1, "status": "ready"}]
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, prs)
+        with mock.patch.object(self.worker, "schedule"), \
+             mock.patch.object(pr_worker.HERDR_CORE, "call", return_value=terminal), \
+             mock.patch.object(pr_tracker, "reconcile", return_value=(prs, [])), \
+             mock.patch.object(self.worker, "fetch_statuses",
+                               return_value=({("a/b", 1): "checks"}, [])):
+            for target in requests:
+                with self.subTest(host=target["host"]):
+                    with pr_tracker.locked_store("session-1") as path:
+                        pr_tracker.save_prs(path, prs)
+                    request = dict(target, action="refresh", session="session-1")
+                    result = self.worker.request(request)
+                    self.assertTrue(result["refreshed"], result["errors"])
+                    self.assertEqual(result["prs"], [dict(prs[0], status="checks")])
+                    binding = self.worker.lookup(target["socket"], target["pane"])
+                    self.assertEqual(binding["session"], "session-1")
+                    self.assertEqual(binding["host"], target["host"])
+
+    def test_refresh_does_not_restore_a_non_copilot_pane(self):
+        requests = [
+            {"host": pr_worker.HERDR_TUI_HOST, "socket": "/tmp/herdr.sock", "pane": "w1:p1"},
+            {"host": pr_worker.HERDR_CORE_HOST, "socket": "/tmp/core.sock", "pane": "t1"},
+        ]
+        terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "zsh"}}
+        with mock.patch.object(pr_worker, "pane_info", return_value={"agent": "shell", "terminal_id": "terminal-1"}), \
+             mock.patch.object(pr_worker.HERDR_CORE, "call", return_value=terminal), \
+             mock.patch.object(self.worker, "schedule"):
+            for target in requests:
+                with self.subTest(host=target["host"]):
+                    request = dict(target, action="refresh", session="session-1")
+                    with self.assertRaisesRegex(ValueError, "pane is not yet a Copilot terminal"):
+                        self.worker.request(request)
+                    self.assertIsNone(self.worker.lookup(target["socket"], target["pane"]))
+
+    def test_refresh_recovery_does_not_replace_a_concurrent_binding(self):
+        target = self.event("old-session", 100)
+        original_start = self.worker.start
+
+        def start_after_concurrent_owner(event, schedule_refresh=True, if_missing=False):
+            if not schedule_refresh:
+                original_start(dict(event, session="new-session", timestamp=200), schedule_refresh=False)
+            options = {"schedule_refresh": schedule_refresh}
+            if if_missing:
+                options["if_missing"] = True
+            return original_start(event, **options)
+
+        with mock.patch.object(self.worker, "start", side_effect=start_after_concurrent_owner):
+            with self.assertRaisesRegex(ValueError, "different Copilot session"):
+                self.worker.request(dict(target, action="refresh"))
+        binding = self.worker.lookup(target["socket"], target["pane"])
+        self.assertEqual(binding["session"], "new-session")
 
     def test_refresh_request_fails_if_requesting_pane_is_not_updated(self):
         for failure in ("replacement", "resume", "terminal", "write"):
