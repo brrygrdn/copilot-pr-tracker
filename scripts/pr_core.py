@@ -13,7 +13,7 @@ def location():
     terminal = os.environ.get("HC_TERMINAL_ID", "")
     endpoint = os.environ.get("HC_TERMINAL_SOCKET", "")
     if TERMINAL_ID.fullmatch(terminal) and os.path.isabs(endpoint):
-        return {"host": "core", "socket": endpoint, "pane": terminal}
+        return {"host": "herdr-core", "socket": endpoint, "pane": terminal}
     return None
 
 

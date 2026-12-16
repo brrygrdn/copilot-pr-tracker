@@ -11,7 +11,6 @@ import uuid
 from weakref import WeakValueDictionary
 
 import pr_core
-import pr_rex
 import pr_status
 import pr_tracker
 
@@ -62,9 +61,12 @@ class HerdrAdapter:
             raise
 
 
-HERDR = HerdrAdapter()
-REX = pr_rex.RexAdapter()
-CORE = pr_core.CoreAdapter()
+HERDR_TUI_HOST = "herder-tui"
+HERDR_CORE_HOST = "herdr-core"
+HERDR_TUI = HerdrAdapter()
+HERDR_CORE = pr_core.CoreAdapter()
+LEGACY_HOSTS = {"herdr": HERDR_TUI_HOST, "core": HERDR_CORE_HOST}
+HOST_ADAPTERS = {HERDR_TUI_HOST: HERDR_TUI, HERDR_CORE_HOST: HERDR_CORE}
 
 
 class Tracker:
@@ -86,9 +88,13 @@ class Tracker:
             bindings = []
         if not isinstance(bindings, list):
             raise ValueError("invalid pane bindings")
+        self.bindings = {}
         for item in bindings:
-            item.setdefault("host", "herdr")
-        self.bindings = {(item["socket"], item["pane"]): item for item in bindings}
+            host = item.setdefault("host", HERDR_TUI_HOST)
+            host = LEGACY_HOSTS.get(host, host) if isinstance(host, str) else host
+            item["host"] = host
+            if isinstance(host, str) and host in HOST_ADAPTERS:
+                self.bindings[item["socket"], item["pane"]] = item
         self.unavailable = set(self.bindings)
         for legacy in self.directory.parent.glob("*.json"):
             if not pr_tracker.SESSION_ID.fullmatch(legacy.stem):
@@ -166,13 +172,10 @@ class Tracker:
                 self.unavailable.add(key)
 
     def adapter(self, binding):
-        if binding.get("host", "herdr") == "herdr":
-            return HERDR
-        if binding["host"] == "rex":
-            return REX
-        if binding["host"] == "core":
-            return CORE
-        raise ValueError(f"unsupported binding host: {binding['host']}")
+        host = binding.get("host", HERDR_TUI_HOST)
+        if not isinstance(host, str) or host not in HOST_ADAPTERS:
+            raise ValueError(f"unsupported binding host: {host}")
+        return HOST_ADAPTERS[host]
 
     def publish(self, binding, prs):
         return self.adapter(binding).publish(binding, prs)
@@ -203,7 +206,7 @@ class Tracker:
 
     def start(self, event):
         session, socket, pane, timestamp = (event.get(k) for k in ("session", "socket", "pane", "timestamp"))
-        host = event.get("host", "herdr")
+        host = event.get("host", HERDR_TUI_HOST)
         if (not isinstance(session, str) or not pr_tracker.SESSION_ID.fullmatch(session)
                 or not isinstance(socket, str) or not socket or not isinstance(pane, str) or not pane
                 or type(timestamp) is not int or timestamp < 0):
@@ -216,9 +219,7 @@ class Tracker:
             target = {"host": host, "socket": socket, "pane": pane}
             current = self.adapter(target).inspect(target)
             terminal = current.get("terminal_id")
-            if host == "rex" and terminal != event.get("owner"):
-                return
-            if host == "core" and (not terminal or timestamp < current["created_ms"]):
+            if host == HERDR_CORE_HOST and (not terminal or timestamp < current["created_ms"]):
                 return
             if not isinstance(terminal, str) or not terminal or current.get("agent") != "copilot":
                 raise ValueError("pane is not yet a Copilot terminal")
@@ -280,15 +281,11 @@ class Tracker:
         if bindings:
             self.schedule(session)
 
-    def schedule(self, session, *, join=False):
+    def schedule(self, session):
         key = session
         with self.lock:
             if key in self.jobs:
-                if not join:
-                    self.jobs[key] = True
-                return
-            active = self.refresh_locks.get(session)
-            if join and active is not None and active.locked():
+                self.jobs[key] = True
                 return
             self.jobs[key] = False
 
@@ -408,8 +405,7 @@ class Tracker:
                     self.note_unreachable(key, binding)
                     continue
                 if pane.get("terminal_id") != binding["terminal"] or pane.get("agent") != "copilot":
-                    if (binding.get("host") == "rex"
-                            or pane.get("terminal_id") == binding["terminal"] and not pane.get("agent")):
+                    if pane.get("terminal_id") == binding["terminal"] and not pane.get("agent"):
                         if not self.try_publish_empty(binding):
                             self.note_unreachable(key, binding)
                             continue
@@ -439,36 +435,14 @@ class Tracker:
         if current.get("terminal_id") != binding["terminal"] or current.get("agent") != "copilot":
             raise ValueError("the active pane has changed")
 
-    def rex_request(self, action, binding, request):
-        session = binding["session"]
-        with self.pane_lock((binding["socket"], binding["pane"])):
-            if self.lookup(binding["socket"], binding["pane"]) != binding:
-                raise ValueError("the active pane has changed; reopen the picker")
-            self.check_binding(binding)
-            with pr_tracker.locked_store(session, migrate=False) as path:
-                if action != "rex-refresh":
-                    prs = pr_tracker.load_prs(path)
-            if action == "rex-refresh":
-                self.schedule(session, join=True)
-                return {"message": "Refresh requested"}
-            if action == "rex-list":
-                return {"generation": binding["generation"], "prs": prs}
-            ref = pr_tracker.parse_pr_url(request.get("url") or "")
-            if (request.get("generation") != binding["generation"] or not ref
-                    or not any(p["repo"].lower() == ref[0].lower() and p["number"] == ref[1] for p in prs)):
-                raise ValueError("the pane or PR list changed; reopen the picker")
-            return {"url": f"https://github.com/{ref[0]}/pull/{ref[1]}"}
-
     def request(self, request):
         action = request.get("action")
         if action == "hook-event":
             return self.event(request)
         socket, pane = request.get("socket"), request.get("pane")
         binding = self.lookup(socket, pane)
-        if not binding or binding["host"] != request.get("host", "herdr"):
+        if not binding or binding["host"] != request.get("host", HERDR_TUI_HOST):
             raise ValueError("the active pane is not tracked yet; wait for its start event or resume Copilot")
-        if binding["host"] == "rex" and action in {"rex-list", "rex-refresh", "rex-validate"}:
-            return self.rex_request(action, binding, request)
         if action == "lookup":
             self.check_binding(binding)
             return binding
@@ -477,10 +451,9 @@ class Tracker:
             raise ValueError("the pane belongs to a different Copilot session")
         if action != "refresh":
             raise ValueError("invalid command")
-        if binding["host"] != "herdr":
+        if binding["host"] != HERDR_TUI_HOST:
             self.check_binding(binding)
-        refreshed, status_refreshed, errors = self.refresh(
-            session, requesting_binding=None if binding["host"] == "rex" else binding)
+        refreshed, status_refreshed, errors = self.refresh(session, requesting_binding=binding)
         with pr_tracker.locked_store(session) as path:
             prs = pr_tracker.load_prs(path)
         return {"sessionId": session, "refreshed": refreshed, "statusRefreshed": status_refreshed,

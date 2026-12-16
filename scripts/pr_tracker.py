@@ -17,7 +17,6 @@ from datetime import datetime
 from pathlib import Path
 
 import pr_core
-import pr_rex
 
 
 PR_URL = re.compile(
@@ -407,10 +406,7 @@ def reconcile(prs, deadline):
 def current_location():
     pane, socket_path = os.environ.get("HERDR_PANE_ID"), os.environ.get("HERDR_SOCKET_PATH")
     if os.environ.get("HERDR_ENV") == "1" and pane and socket_path:
-        return {"host": "herdr", "socket": socket_path, "pane": pane}
-    block, server = os.environ.get("REX_BLOCK"), os.environ.get("REX_SERVER")
-    if block and server:
-        return pr_rex.location(server, block)
+        return {"host": "herder-tui", "socket": socket_path, "pane": pane}
     return pr_core.location()
 
 
@@ -431,16 +427,8 @@ def handle_event(event, payload):
         return
     if event not in {"post-tool", "session-start", "session-end"}:
         raise ValueError("invalid event")
-    owner = None
-    if target["host"] == "rex" and event == "session-start":
-        current = pr_rex.RexAdapter().inspect(target)
-        owner = current.get("terminal_id")
-        if current.get("agent") != "copilot" or not owner:
-            raise ValueError("could not identify the Copilot process in Rex")
     data = {"action": "hook-event", "event": event, "session": session, "timestamp": timestamp,
             "pane": target["pane"], "socket": target["socket"], "host": target["host"], "refs": refs}
-    if owner:
-        data["owner"] = owner
     worker_request(data, timeout=25)
 
 
@@ -553,17 +541,10 @@ def pick():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Track this Copilot session's PRs in Herdr or Rex.")
+    parser = argparse.ArgumentParser(description="Track this Copilot session's PRs in Herdr.")
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("session-start", "session-end", "post-tool", "refresh", "list", "pick"):
         commands.add_parser(command)
-    for command in ("rex-list", "rex-refresh", "rex-validate"):
-        subcommand = commands.add_parser(command)
-        subcommand.add_argument("server")
-        subcommand.add_argument("block")
-        if command == "rex-validate":
-            subcommand.add_argument("generation")
-            subcommand.add_argument("url")
     commands.add_parser("add").add_argument("url", help="https://github.com/owner/repo/pull/123")
     args = parser.parse_args(argv)
     hook = args.command in {"session-start", "session-end", "post-tool"}
@@ -573,12 +554,6 @@ def main(argv=None):
             return 0
         if args.command == "pick":
             return pick()
-        if args.command in {"rex-list", "rex-refresh", "rex-validate"}:
-            request = dict(pr_rex.location(args.server, args.block), action=args.command)
-            if args.command == "rex-validate":
-                request.update(generation=args.generation, url=args.url)
-            print(json.dumps(worker_request(request, timeout=8)))
-            return 0
 
         session = os.environ.get("COPILOT_AGENT_SESSION_ID")
         if not session:
@@ -589,7 +564,7 @@ def main(argv=None):
         if args.command != "list":
             target = current_location()
             if not target:
-                raise ValueError("run this command inside Herdr or Rex")
+                raise ValueError("run this command inside Herdr")
             if args.command == "add":
                 ref = parse_pr_url(args.url)
                 if not ref:

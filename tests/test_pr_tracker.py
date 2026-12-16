@@ -142,8 +142,8 @@ class PersistenceTests(unittest.TestCase):
         self.addCleanup(self.stacks_patch.stop)
         self.directory = Path(self.temporary.name) / "herdr-copilot-prs"
 
-    def test_no_side_effects_outside_herdr_and_rex(self):
-        with mock.patch.dict(os.environ, {"HERDR_ENV": "0", "REX_BLOCK": "", "REX_SERVER": ""}):
+    def test_no_side_effects_outside_herdr(self):
+        with mock.patch.dict(os.environ, {"HERDR_ENV": "0"}):
             pr_tracker.handle_event("session-start", {"sessionId": "session-1"})
             pr_tracker.handle_event("session-end", {"sessionId": "session-1"})
         self.assertFalse(self.directory.exists())
