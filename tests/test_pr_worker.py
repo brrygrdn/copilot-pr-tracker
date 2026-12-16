@@ -456,6 +456,25 @@ class OwnershipTests(unittest.TestCase):
             self.assertFalse(self.worker.publish(binding, []))
             core.assert_called_once_with(binding, "terminal.get")
 
+    def test_sweep_drops_desktop_binding_when_copilot_process_changes(self):
+        target = {"host": "herdr-core", "socket": "/tmp/core.sock", "pane": "t1"}
+        terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"},
+                    "foreground": {"name": "copilot", "pid": 41}}
+        labels = {}
+
+        def call(binding, method, **params):
+            if method == "terminal.label":
+                labels[binding["socket"]] = params["labels"][pr_core.LABEL]
+            return terminal
+
+        with mock.patch.object(pr_worker.HERDR_CORE, "call", side_effect=call), \
+             mock.patch.object(self.worker, "schedule"):
+            self.worker.start(dict(target, session="session-1", timestamp=100))
+            terminal["foreground"]["pid"] = 42
+            self.worker.sweep()
+        self.assertIsNone(self.worker.lookup(target["socket"], target["pane"]))
+        self.assertEqual(labels[target["socket"]], "")
+
     def test_desktop_rejects_start_from_before_terminal_creation(self):
         target = {"host": "herdr-core", "socket": "/tmp/core.sock", "pane": "t1"}
         terminal = {"state": "live", "address": "t1", "created_ms": 200, "status": {"app": "copilot"}}
@@ -485,10 +504,11 @@ class OwnershipTests(unittest.TestCase):
 
     def test_desktop_snapshot_stays_bounded_and_preserves_the_total(self):
         prs = [{"repo": "a/b", "number": n, "title": "\U0001f680" * 256} for n in range(1, 100)]
-        snapshot = pr_core.snapshot({"generation": "test"}, prs)
+        snapshot = pr_core.snapshot({"generation": "test", "process_id": 41}, prs)
         decoded = json.loads(snapshot)
         self.assertLessEqual(len(snapshot.encode()), pr_core.MAX_LABEL_BYTES)
         self.assertEqual(decoded["total"], len(prs))
+        self.assertEqual(decoded["pid"], 41)
         self.assertGreater(len(decoded["prs"]), 8)
         self.assertEqual([p["number"] for p in decoded["prs"]], list(range(1, len(decoded["prs"]) + 1)))
 
