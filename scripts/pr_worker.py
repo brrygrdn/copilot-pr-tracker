@@ -280,15 +280,11 @@ class Tracker:
         if bindings:
             self.schedule(session)
 
-    def schedule(self, session, *, join=False):
+    def schedule(self, session):
         key = session
         with self.lock:
             if key in self.jobs:
-                if not join:
-                    self.jobs[key] = True
-                return
-            active = self.refresh_locks.get(session)
-            if join and active is not None and active.locked():
+                self.jobs[key] = True
                 return
             self.jobs[key] = False
 
@@ -439,26 +435,6 @@ class Tracker:
         if current.get("terminal_id") != binding["terminal"] or current.get("agent") != "copilot":
             raise ValueError("the active pane has changed")
 
-    def rex_request(self, action, binding, request):
-        session = binding["session"]
-        with self.pane_lock((binding["socket"], binding["pane"])):
-            if self.lookup(binding["socket"], binding["pane"]) != binding:
-                raise ValueError("the active pane has changed; reopen the picker")
-            self.check_binding(binding)
-            with pr_tracker.locked_store(session, migrate=False) as path:
-                if action != "rex-refresh":
-                    prs = pr_tracker.load_prs(path)
-            if action == "rex-refresh":
-                self.schedule(session, join=True)
-                return {"message": "Refresh requested"}
-            if action == "rex-list":
-                return {"generation": binding["generation"], "prs": prs}
-            ref = pr_tracker.parse_pr_url(request.get("url") or "")
-            if (request.get("generation") != binding["generation"] or not ref
-                    or not any(p["repo"].lower() == ref[0].lower() and p["number"] == ref[1] for p in prs)):
-                raise ValueError("the pane or PR list changed; reopen the picker")
-            return {"url": f"https://github.com/{ref[0]}/pull/{ref[1]}"}
-
     def request(self, request):
         action = request.get("action")
         if action == "hook-event":
@@ -467,8 +443,6 @@ class Tracker:
         binding = self.lookup(socket, pane)
         if not binding or binding["host"] != request.get("host", "herdr"):
             raise ValueError("the active pane is not tracked yet; wait for its start event or resume Copilot")
-        if binding["host"] == "rex" and action in {"rex-list", "rex-refresh", "rex-validate"}:
-            return self.rex_request(action, binding, request)
         if action == "lookup":
             self.check_binding(binding)
             return binding

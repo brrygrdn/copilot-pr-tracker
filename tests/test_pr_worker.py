@@ -602,43 +602,6 @@ class OwnershipTests(unittest.TestCase):
             tokyo_identity = pr_rex.process_identity(os.getpid())
         self.assertEqual(utc_identity, tokyo_identity)
 
-    def test_rex_picker_validates_the_binding_and_selected_pr_again(self):
-        target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")
-        event = dict(target, session="session-1", timestamp=100, owner="42:start")
-        url = "https://github.com/a/b/pull/1"
-        with pr_tracker.locked_store("session-1") as path:
-            pr_tracker.save_prs(path, [{"repo": "a/b", "number": 1, "status": "ready"}])
-        with mock.patch.object(pr_worker.REX, "inspect", return_value={"agent": "copilot",
-                                                                      "terminal_id": "42:start"}), \
-             mock.patch.object(pr_worker.REX, "publish", return_value=True), \
-             mock.patch.object(self.worker, "schedule") as schedule, \
-             mock.patch.object(pr_tracker, "reconcile") as reconcile:
-            self.worker.start(event)
-            schedule.reset_mock()
-            cached = self.worker.request(dict(target, action="rex-list"))
-            self.assertEqual(cached["prs"][0]["status"], "ready")
-            schedule.assert_not_called()
-            validate = dict(target, action="rex-validate", generation=cached["generation"], url=url)
-            self.assertEqual(self.worker.request(validate), {"url": url})
-            with self.assertRaisesRegex(ValueError, "PR list changed"):
-                self.worker.request(dict(validate, url=url[:-1] + "2"))
-            self.worker.start(dict(event, timestamp=200))
-            with self.assertRaisesRegex(ValueError, "pane or PR list changed"):
-                self.worker.request(validate)
-            reconcile.assert_not_called()
-
-    def test_rex_refresh_joins_an_existing_job_without_waiting(self):
-        target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")
-        with mock.patch.object(pr_worker.REX, "inspect", return_value={"agent": "copilot",
-                                                                      "terminal_id": "42:start"}), \
-             mock.patch.object(pr_worker.REX, "publish", return_value=True), \
-             mock.patch.object(self.worker.executor, "submit") as submit:
-            self.worker.start(dict(target, session="session-1", timestamp=100, owner="42:start"))
-            result = self.worker.request(dict(target, action="rex-refresh"))
-        self.assertEqual(result, {"message": "Refresh requested"})
-        submit.assert_called_once()
-        self.assertFalse(self.worker.jobs["session-1"])
-
     def test_older_start_does_not_replace_newer_binding(self):
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(self.event("new-session", 200))

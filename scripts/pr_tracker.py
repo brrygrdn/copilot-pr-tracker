@@ -557,13 +557,6 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("session-start", "session-end", "post-tool", "refresh", "list", "pick"):
         commands.add_parser(command)
-    for command in ("rex-list", "rex-refresh", "rex-validate"):
-        subcommand = commands.add_parser(command)
-        subcommand.add_argument("server")
-        subcommand.add_argument("block")
-        if command == "rex-validate":
-            subcommand.add_argument("generation")
-            subcommand.add_argument("url")
     commands.add_parser("add").add_argument("url", help="https://github.com/owner/repo/pull/123")
     args = parser.parse_args(argv)
     hook = args.command in {"session-start", "session-end", "post-tool"}
@@ -573,12 +566,6 @@ def main(argv=None):
             return 0
         if args.command == "pick":
             return pick()
-        if args.command in {"rex-list", "rex-refresh", "rex-validate"}:
-            request = dict(pr_rex.location(args.server, args.block), action=args.command)
-            if args.command == "rex-validate":
-                request.update(generation=args.generation, url=args.url)
-            print(json.dumps(worker_request(request, timeout=8)))
-            return 0
 
         session = os.environ.get("COPILOT_AGENT_SESSION_ID")
         if not session:

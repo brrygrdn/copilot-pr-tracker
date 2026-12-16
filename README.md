@@ -6,6 +6,8 @@ The tracker shows GitHub's native stacks base to tip and drops merged or closed 
 
 ## Install
 
+**Upgrading from Rex:** Before updating, remove the `assert(loadfile(plugin .. "/rex/pr_tracker.lua"))({...})` block from `~/.config/rex/init.lua` and run `rex config reload`. The palette script is no longer included.
+
 On the machine running Copilot CLI, install Python 3 and the GitHub CLI (`gh`). Run `gh auth status` to confirm you're signed in to GitHub.com with the account you use for your PRs. You also need access to this private repository:
 
 ```sh
@@ -93,19 +95,6 @@ Set these in the **worker's environment** to change the layout (for launchd, use
 
 Invalid values fall back to their defaults. Restart the worker after changing its environment. Existing panes keep their layout; close them and refresh to recreate them with the new settings.
 
-To browse the full list or open PRs from iPhone, add the palette actions to `~/.config/rex/init.lua`. Replace the paths and use the local `unix:///...` value of `$REX_SERVER` from a Rex terminal on the Mac, not the Tailscale address.
-
-```lua
-local plugin = "/absolute/path/to/installed-plugin"
-assert(loadfile(plugin .. "/rex/pr_tracker.lua"))({
-  python = "/absolute/path/to/python3",
-  script = plugin .. "/scripts/pr_tracker.py",
-  server = "unix:///absolute/path/to/server.sock",
-})
-```
-
-Run `rex config reload`. Focus the **Copilot terminal**, then choose **Copilot PRs** in the palette to open a PR on the device you're using. **Copilot PRs: Refresh** queues a background update; reopen the picker to see the result. If you close the PR pane, a later refresh can reopen it.
-
 ## Copilot commands
 
 | Command | What it does |
@@ -120,7 +109,7 @@ The tracker automatically picks up supported `gh pr create` and GitHub MCP `crea
 
 Run **one worker per user**, even if you use both Herdr and Rex. To try it, run `python3 "/absolute/path/to/installed-plugin/scripts/pr_worker.py"` in a separate terminal and leave it running.
 
-Use the same `HOME`, `COPILOT_HOME`, and `XDG_STATE_HOME` for the worker and Copilot. If you override these, make sure the Rex palette actions inherit them too. The worker needs `gh` and your terminal's CLI on its `PATH`; otherwise set `HERDR_BIN_PATH` or `REX_BIN_PATH` in the worker's environment to the absolute path from `command -v herdr` or `command -v rex`.
+Use the same `HOME`, `COPILOT_HOME`, and `XDG_STATE_HOME` for the worker and Copilot. The worker needs `gh` and your terminal's CLI on its `PATH`; otherwise set `HERDR_BIN_PATH` or `REX_BIN_PATH` in the worker's environment to the absolute path from `command -v herdr` or `command -v rex`.
 
 The hooks send session and PR events directly to the worker; they are not queued if it is stopped. Keep the worker running to capture new PRs. It checks tracked panes every five minutes and refreshes PRs on session start or resume, when it captures a PR, and every 15 minutes. It fetches statuses for the first eight PRs; later entries may show `unknown`. If a visible PR unexpectedly shows `unknown` or `checks-unknown`, try refreshing and check the worker log if it persists.
 
