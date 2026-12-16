@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
@@ -970,13 +971,16 @@ class WorkerIntegrationTests(unittest.TestCase):
             tracker.assert_not_called()
 
     def test_hooks_commands_and_restart_with_stale_herdr_identity(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir="/tmp") as temporary, ExitStack() as cleanup:
             root = Path(temporary)
+            reports = root / "reports"
+            reports.touch()
             herdr = root / "herdr"
             herdr.write_text("""#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
-with open(os.environ["FAKE_LOG"], "a") as log:
+# A child that outlives the worker must not recreate the log during cleanup.
+with os.fdopen(os.open(os.environ["FAKE_LOG"], os.O_WRONLY | os.O_APPEND), "w") as log:
     log.write(json.dumps(args) + "\\n")
 pane = {"agent": "copilot", "terminal_id": "terminal-1",
         "terminal_title_stripped": "Example - GitHub Copilot",
@@ -1009,7 +1013,7 @@ else:
                        HERDR_ENV="1", HERDR_PANE_ID="w1:p1",
                        HERDR_ACTIVE_PANE_ID="w1:p1", HERDR_SOCKET_PATH="/tmp/fake.sock",
                        HERDR_BIN_PATH=str(herdr), COPILOT_AGENT_SESSION_ID="session-1",
-                       FAKE_LOG=str(root / "reports"), FAKE_OPEN_LOG=str(root / "opened"),
+                       FAKE_LOG=str(reports), FAKE_OPEN_LOG=str(root / "opened"),
                        FAKE_GH_FAIL=str(root / "gh-fail"),
                        PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
             for session in ("session-1", "offline"):
@@ -1019,7 +1023,7 @@ else:
             def start_worker():
                 process = subprocess.Popen([sys.executable, str(scripts / "pr_worker.py")], env=env,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                self.addCleanup(lambda: process.poll() is None and (process.terminate(), process.wait(timeout=10)))
+                cleanup.callback(lambda: process.poll() is None and (process.terminate(), process.wait(timeout=10)))
                 for _ in range(100):
                     if process.poll() is not None:
                         self.fail(f"worker exited: {process.returncode}")
@@ -1070,7 +1074,7 @@ else:
             self.assertIn("GitHub unavailable", failed.stderr)
             self.assertEqual(json.loads(failed.stdout)["prs"][0]["status"], "unknown")
             (root / "gh-fail").unlink()
-            calls = [json.loads(line) for line in (root / "reports").read_text().splitlines()]
+            calls = [json.loads(line) for line in reports.read_text().splitlines()]
             self.assertFalse(any("release-agent" in call or "report-agent-session" in call for call in calls))
             self.assertTrue(any("report-metadata" in call for call in calls))
 
