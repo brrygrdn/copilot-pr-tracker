@@ -256,6 +256,22 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(restarted.lookup(second["socket"], second["pane"])["session"], "session-2")
         schedule.assert_called_once_with("session-2")
 
+    def test_corrupt_session_does_not_stop_recovery_of_other_bindings(self):
+        first, second = self.event("session-1", 100), dict(self.event("session-2", 100), pane="w1:p2")
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(first)
+            self.worker.start(second)
+        with pr_tracker.locked_store("session-1") as path:
+            path.write_text("invalid json")
+        self.worker.unavailable.update(self.worker.bindings)
+        with mock.patch.object(self.worker, "schedule") as schedule:
+            self.worker.sweep()
+        with pr_tracker.locked_store("session-1", migrate=False) as path:
+            self.assertEqual(path.read_text(), "invalid json")
+        self.assertIsNotNone(self.worker.lookup(first["socket"], first["pane"]))
+        self.assertEqual(self.worker.lookup(second["socket"], second["pane"])["session"], "session-2")
+        schedule.assert_called_once_with("session-2")
+
     def test_sweep_forgets_herdr_binding_when_pane_is_missing(self):
         event = self.event("session-1", 100)
         with mock.patch.object(self.worker, "schedule"):

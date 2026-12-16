@@ -443,6 +443,10 @@ class Tracker:
                         else:
                             self.note_unreachable(key, binding)
                         continue
+                    except (OSError, ValueError) as error:
+                        print(f"copilot-pr-tracker: could not recover session {binding['session']}: "
+                              f"{pr_status.error_detail(error)}", file=sys.stderr)
+                        continue
                     if "unreachable_since" in binding:
                         self.set_unreachable_since(binding, None)
                     with self.lock:
