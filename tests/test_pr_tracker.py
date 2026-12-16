@@ -174,7 +174,8 @@ class PersistenceTests(unittest.TestCase):
             for n, age in [(1, "2026-03-01T00:00:00Z"), (2, "2026-01-01T00:00:00Z"),
                            (3, "2026-02-01T00:00:00Z"), (4, "2026-02-01T00:00:00Z")]
         }
-        result = pr_tracker.reconcile(prs, time.monotonic() + 10)
+        result, errors = pr_tracker.reconcile(prs, time.monotonic() + 10)
+        self.assertEqual(errors, [])
         self.assertEqual([pr["number"] for pr in result], [1, 2, 3, 4])
 
     def test_orders_unregistered_branch_chain_as_one_group(self):
@@ -185,7 +186,7 @@ class PersistenceTests(unittest.TestCase):
         self.refresh.return_value[("acme/app", 2)].update(base="root", head="tip",
                                                          created_at="2026-01-01T00:00:00Z")
         self.refresh.return_value[("acme/app", 3)]["created_at"] = "2026-02-01T00:00:00Z"
-        result = pr_tracker.reconcile(prs, time.monotonic() + 10)
+        result, _ = pr_tracker.reconcile(prs, time.monotonic() + 10)
         self.assertEqual([pr["number"] for pr in result], [1, 2, 3])
 
     def test_equal_ages_are_ordered_by_repository_then_number(self):
@@ -197,7 +198,7 @@ class PersistenceTests(unittest.TestCase):
                 "created_at": "2026-01-01T00:00:00Z",
             } for pr in prs
         }
-        result = pr_tracker.reconcile(prs, time.monotonic() + 10)
+        result, _ = pr_tracker.reconcile(prs, time.monotonic() + 10)
         self.assertEqual([(pr["repo"].lower(), pr["number"]) for pr in result],
                          [("acme/app", 1), ("acme/app", 2), ("zeta/app", 1)])
 
@@ -263,7 +264,7 @@ class PersistenceTests(unittest.TestCase):
         path = self.write_state(9, 10)
         self.stacks.side_effect = lambda repo, number, deadline: [10, 13, 11, 12] if number == 10 else []
         self.refresh.return_value = self.details({9: "OPEN", 10: "MERGED", 11: "OPEN", 12: "OPEN", 13: "OPEN"})
-        result = pr_tracker.reconcile(pr_tracker.load_prs(path), time.monotonic() + 10)
+        result, _ = pr_tracker.reconcile(pr_tracker.load_prs(path), time.monotonic() + 10)
         self.assertEqual([pr["number"] for pr in result], [9, 13, 11, 12])
         self.assertNotIn("state", result[0])
         self.assertEqual(self.stacks.call_count, 2)
@@ -273,7 +274,7 @@ class PersistenceTests(unittest.TestCase):
     def test_removes_terminal_prs_and_clears_all_slots(self):
         path = self.write_state(1, 2)
         self.refresh.return_value = self.details({1: "MERGED", 2: "CLOSED"})
-        result = pr_tracker.reconcile(pr_tracker.load_prs(path), time.monotonic() + 10)
+        result, _ = pr_tracker.reconcile(pr_tracker.load_prs(path), time.monotonic() + 10)
         self.assertEqual(result, [])
         pr_tracker.report(result)
         self.assertEqual(self.command.call_args.args[0].count("--clear-token"), 8)
@@ -281,7 +282,7 @@ class PersistenceTests(unittest.TestCase):
     def test_overflow_entries_move_into_view(self):
         path = self.write_state(*range(1, 11))
         self.refresh.return_value = self.details({n: "MERGED" if n < 3 else "OPEN" for n in range(1, 11)})
-        result = pr_tracker.reconcile(pr_tracker.load_prs(path), time.monotonic() + 10)
+        result, _ = pr_tracker.reconcile(pr_tracker.load_prs(path), time.monotonic() + 10)
         pr_tracker.report(result)
         command = self.command.call_args.args[0]
         self.assertIn("pr8=[unknown] acme/app#10 · T10", command)
@@ -294,33 +295,35 @@ class PersistenceTests(unittest.TestCase):
         path.write_text(json.dumps(prs))
         self.refresh.return_value = self.details({1: "OPEN", 2: "OPEN"})
         self.refresh.return_value[("acme/app", 2)]["head"] = "new"
-        result = pr_tracker.reconcile(prs, time.monotonic() + 10)
+        result, _ = pr_tracker.reconcile(prs, time.monotonic() + 10)
         self.assertEqual(result[0]["status"], "ready")
         self.assertNotIn("status", result[1])
         pr_tracker.report(result)
         self.assertIn("pr1=[ready] acme/app#1 · T1", self.command.call_args.args[0])
 
 
-    def test_incomplete_lookups_keep_saved_list(self):
-        failures = [
-            {"refresh": self.details({1: "MERGED"})},
-            {"refresh": self.details({1: "MERGED", 2: "OPEN"}), "stacks": subprocess.CalledProcessError(1, "gh")},
-            {"refresh": self.details({1: "MERGED", 2: "UNKNOWN"})},
-            {"refresh": {("acme/app", 1): dict(self.details({1: "OPEN"})[("acme/app", 1)], created_at="invalid"),
-                         **self.details({2: "OPEN"})}},
-        ]
-        for case in failures:
-            with self.subTest(case=case):
-                path = self.write_state(1, 2)
-                before = path.read_text()
-                self.refresh.return_value = case["refresh"]
-                self.stacks.side_effect = case.get("stacks")
-                with self.assertRaises((ValueError, subprocess.CalledProcessError)):
-                    pr_tracker.reconcile(pr_tracker.load_prs(path), time.monotonic() + 10)
-                self.assertEqual(path.read_text(), before)
+    def test_unverified_details_keep_saved_entries_but_do_not_add_unverified_stack_members(self):
+        path = self.write_state(1, 2, 3)
+        self.stacks.side_effect = lambda repo, number, deadline: [1, 4] if number == 1 else []
+        self.refresh.return_value = self.details({1: "MERGED", 2: "OPEN", 3: "UNKNOWN"})
+        self.refresh.return_value[("acme/app", 2)]["created_at"] = "invalid"
+        result, errors = pr_tracker.reconcile(pr_tracker.load_prs(path), time.monotonic() + 10)
+        self.assertEqual([(pr["number"], pr["status"]) for pr in result], [(2, "unknown"), (3, "unknown")])
+        self.assertEqual(len(errors), 3)
 
 
 class RefreshTests(unittest.TestCase):
+    @mock.patch.object(pr_tracker.subprocess, "run")
+    def test_reads_partial_graphql_data_when_gh_exits_nonzero(self, run):
+        run.side_effect = subprocess.CalledProcessError(1, ["gh"], output=json.dumps({
+            "data": {"p0": None, "p1": {"pullRequest": {"state": "CLOSED"}}},
+            "errors": [{"message": "Repository not accessible", "path": ["p0"]}],
+        }))
+        prs = [{"repo": "acme/private", "number": 1}, {"repo": "acme/app", "number": 2}]
+        details = pr_tracker.refresh_details(prs, time.monotonic() + 10)
+        self.assertNotIn(("acme/private", 1), details)
+        self.assertEqual(details[("acme/app", 2)]["state"], "CLOSED")
+
     @mock.patch.object(pr_tracker.subprocess, "run")
     def test_fetches_details_for_multiple_repositories(self, run):
         run.return_value.stdout = json.dumps({"data": {

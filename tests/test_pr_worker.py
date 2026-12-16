@@ -67,7 +67,7 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(schedule.call_count, 2)
         with pr_tracker.locked_store("session-1") as path:
             self.assertEqual(pr_tracker.load_prs(path), [cached])
-        with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: prs), \
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: (prs, [])), \
              mock.patch.object(pr_status, "fetch_statuses", return_value={("a/b", 1): "checks"}):
             self.assertEqual(self.worker.refresh(event["session"]), (True, True, []))
         with pr_tracker.locked_store("session-1") as path:
@@ -82,7 +82,7 @@ class OwnershipTests(unittest.TestCase):
         def reconcile(prs, deadline):
             entered.set()
             self.assertTrue(release.wait(5))
-            return [dict(prs[0], title="Old result")]
+            return [dict(prs[0], title="Old result")], []
 
         with mock.patch.object(self.worker, "schedule"), \
              mock.patch.object(pr_tracker, "reconcile", side_effect=reconcile):
@@ -379,7 +379,7 @@ class OwnershipTests(unittest.TestCase):
             pr_tracker.save_prs(path, prs)
         with mock.patch.object(pr_worker.CORE, "call", side_effect=call), \
              mock.patch.object(self.worker, "schedule"), \
-             mock.patch.object(pr_tracker, "reconcile", return_value=prs), \
+             mock.patch.object(pr_tracker, "reconcile", return_value=(prs, [])), \
              mock.patch.object(self.worker, "fetch_statuses", return_value=({("acme/app", 42): "review"}, [])):
             self.worker.start(dict(first, session="session-1", timestamp=100))
             self.worker.start(dict(second, session="new-session", timestamp=100))
@@ -677,7 +677,7 @@ class OwnershipTests(unittest.TestCase):
                 raise TimeoutError("slow PR")
             return {(pr["repo"], pr["number"]): "ready"}
 
-        with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: prs), \
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: (prs, [])), \
              mock.patch.object(pr_status, "fetch_statuses", side_effect=fetch):
             refreshed, status_refreshed, errors = self.worker.refresh(event["session"])
         self.assertTrue(refreshed)
@@ -686,6 +686,31 @@ class OwnershipTests(unittest.TestCase):
         with pr_tracker.locked_store("session-1") as path:
             self.assertEqual([pr["status"] for pr in pr_tracker.load_prs(path)], ["unknown", "ready"])
         self.assertEqual([pr["status"] for pr in self.reports[-1][0]], ["unknown", "ready"])
+
+    def test_partial_reconciliation_removes_closed_prs_and_keeps_unreadable_prs(self):
+        event = self.event("session-1", 100)
+        unreadable = {"repo": "other/repo", "number": 2, "title": "Cached title", "status": "ready"}
+        prs = [{"repo": "a/b", "number": 1}, unreadable, {"repo": "a/b", "number": 3}]
+        with pr_tracker.locked_store(event["session"]) as path:
+            pr_tracker.save_prs(path, prs)
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+
+        with mock.patch.object(pr_tracker, "stack_members", side_effect=[[], ValueError("unavailable"), []]), \
+             mock.patch.object(pr_tracker, "refresh_details", return_value={
+                 ("a/b", 1): {"state": "MERGED"},
+                 ("a/b", 3): {"state": "OPEN", "title": "Fresh title", "base": "main", "head": "topic",
+                              "created_at": "2026-01-01T00:00:00Z"},
+             }), mock.patch.object(self.worker, "fetch_statuses", return_value=({("a/b", 3): "checks"}, [])):
+            refreshed, _, errors = self.worker.refresh(event["session"])
+
+        self.assertFalse(refreshed)
+        self.assertIn("other/repo#2", " ".join(errors))
+        with pr_tracker.locked_store(event["session"]) as path:
+            saved = pr_tracker.load_prs(path)
+        self.assertEqual([(pr["number"], pr["title"], pr["status"]) for pr in saved],
+                         [(3, "Fresh title", "checks"), (2, "Cached title", "unknown")])
+        self.assertEqual(self.reports[-1][0], saved)
 
     def test_check_lookup_failure_is_a_warning_and_other_prs_update(self):
         event = self.event("session-1", 100)
@@ -705,7 +730,7 @@ class OwnershipTests(unittest.TestCase):
                     "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": state}}}]}}
             return {"data": {"p0": {"pullRequest": item}}}
 
-        with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: prs), \
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: (prs, [])), \
              mock.patch.object(pr_tracker, "gh_api", side_effect=gh_api):
             refreshed, status_refreshed, errors = self.worker.refresh(event["session"])
         self.assertTrue(refreshed)
@@ -737,7 +762,7 @@ class OwnershipTests(unittest.TestCase):
             pr_tracker.save_prs(path, [original])
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(event)
-        with mock.patch.object(pr_tracker, "reconcile", side_effect=[[original], [promoted]]), \
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=[([original], []), ([promoted], [])]), \
              mock.patch.object(pr_status, "fetch_statuses", side_effect=[
                  {("a/b", 1): "closed"}, {("a/b", 2): "checks"}]):
             self.assertEqual(self.worker.refresh(event["session"]), (True, True, []))
@@ -756,14 +781,14 @@ class OwnershipTests(unittest.TestCase):
             number = prs[0]["number"]
             return {("a/b", number): "closed" if number == 1 else "checks"}
 
-        with mock.patch.object(pr_tracker, "reconcile", side_effect=[prs, ValueError("offline")]), \
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=[(prs, []), ValueError("offline")]), \
              mock.patch.object(pr_status, "fetch_statuses", side_effect=fetch):
             refreshed, status_refreshed, errors = self.worker.refresh(event["session"])
         self.assertFalse(refreshed)
         self.assertTrue(status_refreshed)
         self.assertIn("offline", " ".join(errors))
         with pr_tracker.locked_store("session-1") as path:
-            self.assertEqual([pr["status"] for pr in pr_tracker.load_prs(path)], ["unknown", "checks"])
+            self.assertEqual(pr_tracker.load_prs(path), [dict(prs[1], status="checks")])
 
     def test_changed_pr_list_discards_network_result(self):
         event = self.event("session-1", 100)
@@ -775,7 +800,7 @@ class OwnershipTests(unittest.TestCase):
         def capture(prs, deadline):
             with mock.patch.object(self.worker, "schedule"):
                 self.worker.capture({"session": "session-1", "refs": [["a/b", 2]]})
-            return [dict(prs[0], title="Old result")]
+            return [dict(prs[0], title="Old result")], []
 
         with mock.patch.object(pr_tracker, "reconcile", side_effect=capture), \
              mock.patch.object(pr_status, "fetch_statuses", return_value={}):
@@ -834,7 +859,7 @@ class OwnershipTests(unittest.TestCase):
                         session = "new-session" if failure == "replacement" else "session-1"
                         with mock.patch.object(self.worker, "schedule"):
                             self.worker.start(self.event(session, 200))
-                    return [dict(prs[0], title="Refreshed")]
+                    return [dict(prs[0], title="Refreshed")], []
 
                 with mock.patch.object(pr_tracker, "reconcile", side_effect=reconcile), \
                      mock.patch.object(pr_status, "fetch_statuses", return_value={("a/b", 1): "ready"}), \
@@ -859,8 +884,8 @@ class OwnershipTests(unittest.TestCase):
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(event)
         reports = len(self.reports)
-        with mock.patch.object(pr_tracker, "reconcile", return_value=[{"repo": "a/b", "number": 1,
-                                                                         "title": "Changed"}]), \
+        with mock.patch.object(pr_tracker, "reconcile",
+                               return_value=([{"repo": "a/b", "number": 1, "title": "Changed"}], [])), \
              mock.patch.object(pr_status, "fetch_statuses", return_value={("a/b", 1): "ready"}), \
              mock.patch.object(pr_worker, "pane_info", return_value={"agent": "copilot",
                                                                       "terminal_id": "terminal-2"}):
@@ -891,7 +916,7 @@ class OwnershipTests(unittest.TestCase):
             if len(calls) == 1:
                 entered.set()
                 self.assertTrue(release.wait(5))
-            return [dict(pr, title="Fresh") for pr in prs]
+            return [dict(pr, title="Fresh") for pr in prs], []
 
         with mock.patch.object(pr_tracker, "reconcile", side_effect=reconcile), \
              mock.patch.object(pr_status, "fetch_statuses", side_effect=lambda prs, deadline: {

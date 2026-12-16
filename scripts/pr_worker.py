@@ -346,28 +346,31 @@ class Tracker:
         errors = []
         candidate = snapshot
         if snapshot:
-            try:
-                candidate = pr_tracker.reconcile(snapshot, time.monotonic() + pr_tracker.NETWORK_BUDGET)
-            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
-                errors.append(f"reconciliation failed: {pr_status.error_detail(error)}")
-                print(f"copilot-pr-tracker: {errors[-1]}", file=sys.stderr)
-                refreshed = False
-            statuses, status_errors = self.fetch_statuses(candidate[:pr_tracker.SLOTS])
-            if "closed" in statuses.values():
+            for attempt in range(2):
+                reconciled = False
                 try:
-                    candidate = pr_tracker.reconcile(candidate, time.monotonic() + pr_tracker.NETWORK_BUDGET)
+                    candidate, problems = pr_tracker.reconcile(candidate, time.monotonic() + pr_tracker.NETWORK_BUDGET)
+                    reconciled = True
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
-                    errors.append(f"reconciliation failed: {pr_status.error_detail(error)}")
-                    print(f"copilot-pr-tracker: {errors[-1]}", file=sys.stderr)
+                    problems = [pr_status.error_detail(error)]
+                for problem in problems:
+                    message = f"reconciliation failed: {problem}"
+                    if message not in errors:
+                        errors.append(message)
+                        print(f"copilot-pr-tracker: {message}", file=sys.stderr)
                     refreshed = False
-                else:
-                    statuses, status_errors = self.fetch_statuses(candidate[:pr_tracker.SLOTS])
+                if attempt and not reconciled:
+                    break
+                statuses, status_errors = self.fetch_statuses(candidate[:pr_tracker.SLOTS])
+                if "closed" not in statuses.values():
+                    break
             errors.extend(status_errors)
             status_refreshed = not status_errors
             candidate = [dict(pr) for pr in candidate]
             for pr in candidate[:pr_tracker.SLOTS]:
                 status = statuses.get((pr["repo"].lower(), pr["number"]), "unknown")
                 pr["status"] = status if status in pr_tracker.STATUSES else "unknown"
+            candidate = [pr for pr in candidate if statuses.get((pr["repo"].lower(), pr["number"])) != "closed"]
         with pr_tracker.locked_store(session) as path:
             if pr_tracker.load_prs(path) != snapshot:
                 return False, False, ["PR list changed during refresh"]

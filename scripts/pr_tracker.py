@@ -280,26 +280,44 @@ def refresh_details(prs, deadline):
             f"p{index}: repository(owner:{json.dumps(owner)},name:{json.dumps(repo)}) "
             f"{{ pullRequest(number:{pr['number']}) {{ title baseRefName headRefName state createdAt }} }}"
         )
-    data = gh_api(["graphql", "-f", "query=query { " + " ".join(fields) + " }"], deadline)["data"]
+    try:
+        data = gh_api(["graphql", "-f", "query=query { " + " ".join(fields) + " }"], deadline)["data"]
+    except subprocess.CalledProcessError as error:
+        # gh exits nonzero for GraphQL errors even when other aliases returned data.
+        try:
+            data = json.loads(error.stdout)["data"]
+        except (ValueError, KeyError, TypeError):
+            raise error from None
+        if not isinstance(data, dict):
+            raise
     details = {}
     for index, pr in enumerate(prs):
-        repo = data.get(f"p{index}") or {}
-        item = repo.get("pullRequest") or {}
+        repo = data.get(f"p{index}")
+        item = repo.get("pullRequest") if isinstance(repo, dict) else None
+        if not isinstance(item, dict):
+            continue
         update = {"title": item.get("title"), "base": item.get("baseRefName"),
                   "head": item.get("headRefName"), "state": item.get("state"), "created_at": item.get("createdAt")}
-        if all(isinstance(value, str) for value in update.values()):
+        if update["state"] in ("CLOSED", "MERGED") or all(isinstance(value, str) for value in update.values()):
             details[(pr["repo"].lower(), pr["number"])] = update
     return details
 
 
 def reconcile(prs, deadline):
-    """Return the open PRs with native stacks expanded, or raise if any lookup is incomplete."""
-    groups = {}
+    """Return the reconciled PRs and any per-PR lookup errors."""
+    groups, errors = {}, []
     previous = {(pr["repo"].lower(), pr["number"]): pr for pr in prs}
+    # Reserve time for PR details even when stack discovery times out.
+    now = time.monotonic()
+    stack_deadline = now + (deadline - now) / 2
     for pr in prs:
         key = (pr["repo"].lower(), pr["number"])
         if key not in groups:
-            members = stack_members(pr["repo"], pr["number"], deadline)
+            try:
+                members = stack_members(pr["repo"], pr["number"], stack_deadline)
+            except (OSError, subprocess.SubprocessError, ValueError, TypeError) as error:
+                errors.append(f"{pr['repo']}#{pr['number']}: stack lookup failed: {error}")
+                members = []
             stack = [(key[0], n) for n in members]
             for member in stack:
                 groups[member] = stack
@@ -315,20 +333,29 @@ def reconcile(prs, deadline):
                 candidates.append({"repo": repos[repo], "number": number, "title": "", "base": "", "head": ""})
 
     details = refresh_details(candidates, deadline) if candidates else {}
-    result = []
+    result, created_at = [], {}
     for pr in candidates:
-        update = details.get((pr["repo"].lower(), pr["number"]))
-        if not update or update["state"] not in {"OPEN", "MERGED", "CLOSED"}:
-            raise ValueError("incomplete PR details")
-        if update["state"] == "OPEN":
+        key = (pr["repo"].lower(), pr["number"])
+        update = details.get(key) or {}
+        if update.get("state") in ("MERGED", "CLOSED"):
+            previous.pop(key, None)
+            continue
+        if update.get("state") != "OPEN":
+            errors.append(f"{pr['repo']}#{pr['number']}: incomplete PR details")
+            continue
+        try:
             created = datetime.fromisoformat(update["created_at"].replace("Z", "+00:00"))
             if created.utcoffset() is None:
                 raise ValueError("invalid PR creation time")
-            pr.update({k: v for k, v in update.items() if k not in {"state", "created_at"}})
-            old = previous.get((pr["repo"].lower(), pr["number"]))
-            if old and "status" in old and old.get("base") == pr["base"] and old.get("head") == pr["head"]:
-                pr["status"] = old["status"]
-            result.append(pr)
+        except ValueError:
+            errors.append(f"{pr['repo']}#{pr['number']}: invalid PR creation time")
+            continue
+        created_at[key] = created
+        pr.update({k: v for k, v in update.items() if k not in {"state", "created_at"}})
+        old = previous.pop(key, None)
+        if old and "status" in old and old.get("base") == pr["base"] and old.get("head") == pr["head"]:
+            pr["status"] = old["status"]
+        result.append(pr)
 
     # Branch order handles unregistered chains; native membership wins where it exists.
     ordered, placed = [], set()
@@ -370,11 +397,11 @@ def reconcile(prs, deadline):
         components.append([item for item in ordered if (item["repo"].lower(), item["number"]) in members])
 
     def age(group):
-        return min((datetime.fromisoformat(details[(pr["repo"].lower(), pr["number"])]["created_at"]
-                                           .replace("Z", "+00:00")), pr["repo"].lower(), pr["number"])
+        return min((created_at[(pr["repo"].lower(), pr["number"])], pr["repo"].lower(), pr["number"])
                    for pr in group)
 
-    return [pr for group in sorted(components, key=age) for pr in group]
+    ordered = [pr for group in sorted(components, key=age) for pr in group]
+    return ordered + [dict(pr, status="unknown") for pr in previous.values()], errors
 
 
 def current_location():

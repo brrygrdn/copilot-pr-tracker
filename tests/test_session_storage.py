@@ -108,7 +108,7 @@ class SessionStorageTests(unittest.TestCase):
 
             def deleted(prs, deadline):
                 shutil.rmtree(self.session)
-                return prs
+                return prs, []
 
             with mock.patch.object(pr_tracker, "reconcile", side_effect=deleted), \
                  mock.patch("pr_status.fetch_statuses", return_value={}):
