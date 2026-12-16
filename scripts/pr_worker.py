@@ -414,12 +414,19 @@ class Tracker:
                             continue
                     self.replace_binding(key, None)
                 elif recovering:
+                    try:
+                        with pr_tracker.locked_store(binding["session"]) as path:
+                            prs = pr_tracker.load_prs(path)
+                    except FileNotFoundError:
+                        if self.try_publish_empty(binding):
+                            self.replace_binding(key, None)
+                        else:
+                            self.note_unreachable(key, binding)
+                        continue
                     if "unreachable_since" in binding:
                         self.set_unreachable_since(binding, None)
                     with self.lock:
                         self.unavailable.discard(key)
-                    with pr_tracker.locked_store(binding["session"]) as path:
-                        prs = pr_tracker.load_prs(path)
                     self.try_publish(binding, prs)
                     self.schedule(binding["session"])
 
