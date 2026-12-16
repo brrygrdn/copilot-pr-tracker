@@ -208,7 +208,7 @@ class Tracker:
                 prs = pr_tracker.load_prs(path)
             return self.try_publish(binding, prs)
 
-    def start(self, event, schedule_refresh=True, if_missing=False):
+    def start(self, event, schedule_refresh=True, if_missing=False, if_process_changed=False):
         session, socket, pane, timestamp = (event.get(k) for k in ("session", "socket", "pane", "timestamp"))
         host = event.get("host", HERDR_TUI_HOST)
         if (not isinstance(session, str) or not pr_tracker.SESSION_ID.fullmatch(session)
@@ -220,10 +220,19 @@ class Tracker:
             old = self.lookup(socket, pane)
             if if_missing and old:
                 return
-            if old and timestamp <= old["timestamp"]:
+            if if_process_changed and (
+                    host != HERDR_CORE_HOST
+                    or old and (old["host"] != host or old["session"] == session)):
                 return
             target = {"host": host, "socket": socket, "pane": pane}
-            current = self.adapter(target).inspect(target)
+            current = None
+            process_changed = False
+            if if_process_changed or (if_missing and host == HERDR_CORE_HOST):
+                current = self.adapter(target).inspect(target)
+            if current is None:
+                if old and timestamp <= old["timestamp"]:
+                    return
+                current = self.adapter(target).inspect(target)
             terminal = current.get("terminal_id")
             if host == HERDR_CORE_HOST:
                 if not terminal or timestamp < current["created_ms"]:
@@ -234,6 +243,16 @@ class Tracker:
                 process_id = current.get("process_id")
                 if type(process_id) is not int or process_id < 1:
                     return
+                if (if_process_changed or if_missing) and current.get("session_id") != session:
+                    return
+                if if_process_changed and old:
+                    if process_id == old.get("process_id"):
+                        return
+                    process_changed = True
+            if old and timestamp <= old["timestamp"] and not process_changed:
+                return
+            if process_changed:
+                timestamp = max(timestamp, old["timestamp"] + 1)
             binding = {**target, "session": session, "timestamp": timestamp,
                        "terminal": terminal, "generation": uuid.uuid4().hex}
             if host == HERDR_CORE_HOST:
@@ -478,7 +497,13 @@ class Tracker:
         binding = self.lookup(socket, pane)
         host = request.get("host", HERDR_TUI_HOST)
         session = request.get("session")
-        if action == "refresh" and not binding:
+        if (action == "refresh" and binding and binding["host"] == host == HERDR_CORE_HOST
+                and binding["session"] != session):
+            self.start({"session": session, "socket": socket, "pane": pane, "host": host,
+                        "timestamp": time.time_ns() // 1_000_000}, schedule_refresh=False,
+                       if_process_changed=True)
+            binding = self.lookup(socket, pane)
+        elif action == "refresh" and not binding:
             self.start({"session": session, "socket": socket, "pane": pane, "host": host,
                         "timestamp": time.time_ns() // 1_000_000}, schedule_refresh=False, if_missing=True)
             binding = self.lookup(socket, pane)

@@ -59,8 +59,12 @@ class CoreAdapter:
         app = (terminal.get("status") or {}).get("app") or (terminal.get("foreground") or {}).get("name")
         foreground = terminal.get("foreground")
         process_id = foreground.get("pid") if isinstance(foreground, dict) else None
+        argv = foreground.get("argv") if isinstance(foreground, dict) else None
+        session_id = next((arg.split("=", 1)[1] for arg in argv
+                           if isinstance(arg, str) and arg.startswith("--resume=")), None) \
+            if isinstance(argv, list) else None
         return {"terminal_id": terminal["address"], "created_ms": terminal["created_ms"],
-                "process_id": process_id,
+                "process_id": process_id, "session_id": session_id,
                 "agent": "copilot" if app == "copilot" else None}
 
     def publish(self, binding, prs):

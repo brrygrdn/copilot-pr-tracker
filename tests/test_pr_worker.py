@@ -805,13 +805,54 @@ class OwnershipTests(unittest.TestCase):
                                      "session": "session-2"})
         self.assertEqual(self.worker.lookup("/tmp/herdr.sock", "w1:p1"), binding)
 
+    def test_refresh_recovers_core_binding_only_after_process_changes(self):
+        target = {"host": pr_worker.HERDR_CORE_HOST, "socket": "/tmp/core.sock", "pane": "t1"}
+        terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"},
+                    "foreground": {"name": "copilot", "pid": 41,
+                                   "argv": ["copilot", "--resume=session-1"]}}
+        with pr_tracker.locked_store("new-session") as path:
+            pr_tracker.save_prs(path, [{"repo": "a/b", "number": 2, "status": "ready"}])
+        with mock.patch.object(pr_worker.HERDR_CORE, "call", return_value=terminal), \
+             mock.patch.object(self.worker, "schedule"), \
+             mock.patch.object(pr_tracker, "reconcile", return_value=([{"repo": "a/b", "number": 2}], [])), \
+             mock.patch.object(self.worker, "fetch_statuses", return_value=({("a/b", 2): "ready"}, [])):
+            self.worker.start(dict(target, session="session-1", timestamp=100))
+            original = self.worker.lookup(target["socket"], target["pane"])
+            with self.assertRaisesRegex(ValueError, "different Copilot session"):
+                self.worker.request(dict(target, action="refresh", session="new-session"))
+            self.assertEqual(self.worker.lookup(target["socket"], target["pane"]), original)
+            terminal["foreground"]["pid"] = 42
+            terminal["foreground"]["argv"] = ["copilot", "--resume=new-session"]
+            result = self.worker.request(dict(target, action="refresh", session="new-session"))
+            current = self.worker.lookup(target["socket"], target["pane"])
+            self.assertEqual(current["session"], "new-session")
+            self.assertEqual(current["process_id"], 42)
+            with self.assertRaisesRegex(ValueError, "different Copilot session"):
+                self.worker.request(dict(target, action="refresh", session="session-1"))
+            self.assertEqual(self.worker.lookup(target["socket"], target["pane"]), current)
+            original_start = self.worker.start
+
+            def remove_binding_then_start(event, **options):
+                if options.get("if_process_changed"):
+                    self.worker.replace_binding((target["socket"], target["pane"]), None)
+                return original_start(event, **options)
+
+            with mock.patch.object(self.worker, "start", side_effect=remove_binding_then_start):
+                with self.assertRaisesRegex(ValueError, "not tracked yet"):
+                    self.worker.request(dict(target, action="refresh", session="session-1"))
+            self.assertIsNone(self.worker.lookup(target["socket"], target["pane"]))
+        binding = self.worker.lookup(target["socket"], target["pane"])
+        self.assertTrue(result["refreshed"], result["errors"])
+        self.assertEqual([pr["number"] for pr in result["prs"]], [2])
+
     def test_refresh_restores_a_binding_when_the_start_hook_was_missed(self):
         requests = [
             {"host": pr_worker.HERDR_TUI_HOST, "socket": "/tmp/herdr.sock", "pane": "w1:p1"},
             {"host": pr_worker.HERDR_CORE_HOST, "socket": "/tmp/core.sock", "pane": "t1"},
         ]
         terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"},
-                    "foreground": {"name": "copilot", "pid": 42}}
+                    "foreground": {"name": "copilot", "pid": 42,
+                                   "argv": ["copilot", "--resume=session-1"]}}
         prs = [{"repo": "a/b", "number": 1, "status": "ready"}]
         with pr_tracker.locked_store("session-1") as path:
             pr_tracker.save_prs(path, prs)
