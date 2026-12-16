@@ -57,7 +57,49 @@ def is_gh_pr_create(command):
                     code.extend("\n" for _ in range(index, end + 1))
                     index = end + 1
                     break
-    lexer = shlex.shlex("".join(code), posix=True, punctuation_chars=";&|()\n")
+
+    protected, quote, escaped, comment, in_word = [], None, False, False, False
+    for char in "".join(code):
+        if comment:
+            if char == "\n":
+                protected.append(char)
+                comment, in_word = False, False
+            else:
+                protected.append(f"__comment_{ord(char)}__" if char in OPERATORS else char)
+            continue
+        if escaped:
+            protected.append(char if char == "\n" else
+                             f"__escaped_{ord(char)}__" if char in OPERATORS else char)
+            escaped = False
+            in_word = char != "\n"
+            continue
+        if quote:
+            if char == "\\" and quote == '"':
+                protected.append(char)
+                escaped = True
+            elif char == quote:
+                protected.append(char)
+                quote = None
+            else:
+                protected.append(f"__quoted_{ord(char)}__" if char in OPERATORS else char)
+            continue
+        if char in {"'", '"'}:
+            quote, in_word = char, True
+            protected.append(char)
+        elif char == "\\":
+            escaped = True
+            protected.append(char)
+        elif char == "#" and not in_word:
+            comment = True
+            protected.append(char)
+        else:
+            protected.append(char)
+            if char.isspace() or char in OPERATORS:
+                in_word = False
+            else:
+                in_word = True
+
+    lexer = shlex.shlex("".join(protected), posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.commenters = "#"
@@ -71,8 +113,17 @@ def is_gh_pr_create(command):
         if token and all(char in OPERATORS for char in token):
             while segment and (ASSIGNMENT.match(segment[0]) or segment[0] in {"env", "command", "exec"}):
                 segment.pop(0)
-            if len(segment) >= 3 and segment[0].rsplit("/", 1)[-1] == "gh" and segment[1:3] == ["pr", "create"]:
-                return True
+            if segment and segment[0].rsplit("/", 1)[-1] == "gh":
+                index = 1
+                while index < len(segment):
+                    if segment[index] in {"--repo", "-R", "--hostname"}:
+                        index += 2
+                    elif segment[index].startswith(("--repo=", "--hostname=", "-R")):
+                        index += 1
+                    else:
+                        break
+                if segment[index:index + 2] == ["pr", "create"]:
+                    return True
             segment = []
         else:
             segment.append(token)
