@@ -647,6 +647,22 @@ class OwnershipTests(unittest.TestCase):
         with pr_tracker.locked_store("session-1") as path:
             self.assertEqual(pr_tracker.load_prs(path), [dict(promoted, status="checks")])
 
+    def test_partial_retry_does_not_restore_pr_confirmed_closed(self):
+        event = self.event("session-1", 100)
+        first, second = {"repo": "a/b", "number": 1}, {"repo": "a/b", "number": 2}
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, [first, second])
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=[
+                ([first, second], []), ([first, second], ["PR #1 details unavailable"])]), \
+             mock.patch.object(self.worker, "fetch_statuses", side_effect=[
+                 ({("a/b", 1): "closed", ("a/b", 2): "ready"}, []),
+                 ({("a/b", 2): "ready"}, ["PR #1 status unavailable"])]):
+            self.worker.refresh(event["session"])
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual(pr_tracker.load_prs(path), [dict(second, status="ready")])
+
     def test_refresh_marks_unchecked_overflow_prs_unknown(self):
         event = self.event("session-1", 100)
         prs = [{"repo": "a/b", "number": number, "status": "ready"} for number in range(1, 10)]

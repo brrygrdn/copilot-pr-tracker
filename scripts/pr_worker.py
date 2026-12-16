@@ -345,6 +345,7 @@ class Tracker:
         refreshed = status_refreshed = True
         errors = []
         candidate = snapshot
+        confirmed_closed = set()
         if snapshot:
             for attempt in range(2):
                 reconciled = False
@@ -362,6 +363,7 @@ class Tracker:
                 if attempt and not reconciled:
                     break
                 statuses, status_errors = self.fetch_statuses(candidate[:pr_tracker.SLOTS])
+                confirmed_closed.update(key for key, status in statuses.items() if status == "closed")
                 if "closed" not in statuses.values():
                     break
             errors.extend(status_errors)
@@ -370,7 +372,8 @@ class Tracker:
             for pr in candidate:
                 status = statuses.get((pr["repo"].lower(), pr["number"]), "unknown")
                 pr["status"] = status if status in pr_tracker.STATUSES else "unknown"
-            candidate = [pr for pr in candidate if statuses.get((pr["repo"].lower(), pr["number"])) != "closed"]
+            candidate = [pr for pr in candidate
+                         if (pr["repo"].lower(), pr["number"]) not in confirmed_closed]
         with pr_tracker.locked_store(session) as path:
             if pr_tracker.load_prs(path) != snapshot:
                 return False, False, ["PR list changed during refresh"]
