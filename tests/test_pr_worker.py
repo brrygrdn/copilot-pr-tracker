@@ -343,6 +343,11 @@ class OwnershipTests(unittest.TestCase):
         ])
         self.assertEqual(events[1]["refs"], [("a/b", 42)])
 
+    def test_desktop_terminal_ids_are_not_limited_to_hex(self):
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1h", "HC_TERMINAL_SOCKET": "/tmp/core.sock"},
+                             clear=True):
+            self.assertEqual(pr_core.location(), {"host": "core", "socket": "/tmp/core.sock", "pane": "t1h"})
+
     def test_worker_applies_a_hook_event_directly(self):
         event = {"action": "hook-event", "event": "post-tool", "session": "session-1",
                  "refs": [["a/b", 42]], "timestamp": 100, "host": "herdr",
