@@ -27,7 +27,7 @@ class OwnershipTests(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": state.name, "COPILOT_HOME": state.name})
         env.start()
         self.addCleanup(env.stop)
-        for session in ("session-1", "old-session", "new-session", "same-session"):
+        for session in ("session-1", "session-2", "old-session", "new-session", "same-session"):
             (Path(state.name) / "session-state" / session).mkdir(parents=True)
         self.reports = []
         self.pane = mock.patch.object(
@@ -699,9 +699,12 @@ class OwnershipTests(unittest.TestCase):
     def test_refresh_request_checks_pane_ownership(self):
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(self.event("session-1", 100))
+        binding = self.worker.lookup("/tmp/herdr.sock", "w1:p1")
         with self.assertRaisesRegex(ValueError, "different Copilot session"):
-            self.worker.request({"action": "refresh", "socket": "/tmp/herdr.sock", "pane": "w1:p1",
-                                 "session": "session-2"})
+            with mock.patch.object(self.worker, "schedule"):
+                self.worker.request({"action": "refresh", "socket": "/tmp/herdr.sock", "pane": "w1:p1",
+                                     "session": "session-2"})
+        self.assertEqual(self.worker.lookup("/tmp/herdr.sock", "w1:p1"), binding)
 
     def test_refresh_restores_a_binding_when_the_start_hook_was_missed(self):
         requests = [
@@ -744,6 +747,24 @@ class OwnershipTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "pane is not yet a Copilot terminal"):
                         self.worker.request(request)
                     self.assertIsNone(self.worker.lookup(target["socket"], target["pane"]))
+
+    def test_refresh_recovery_does_not_replace_a_concurrent_binding(self):
+        target = self.event("old-session", 100)
+        original_start = self.worker.start
+
+        def start_after_concurrent_owner(event, schedule_refresh=True, if_missing=False):
+            if not schedule_refresh:
+                original_start(dict(event, session="new-session", timestamp=200), schedule_refresh=False)
+            options = {"schedule_refresh": schedule_refresh}
+            if if_missing:
+                options["if_missing"] = True
+            return original_start(event, **options)
+
+        with mock.patch.object(self.worker, "start", side_effect=start_after_concurrent_owner):
+            with self.assertRaisesRegex(ValueError, "different Copilot session"):
+                self.worker.request(dict(target, action="refresh"))
+        binding = self.worker.lookup(target["socket"], target["pane"])
+        self.assertEqual(binding["session"], "new-session")
 
     def test_refresh_request_fails_if_requesting_pane_is_not_updated(self):
         for failure in ("replacement", "resume", "terminal", "write"):
