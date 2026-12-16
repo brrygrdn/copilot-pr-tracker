@@ -144,6 +144,18 @@ class OwnershipTests(unittest.TestCase):
         self.addCleanup(restarted.close)
         self.assertEqual(restarted.lookup("/tmp/herdr.sock", "w1:p1")["session"], "session-1")
 
+    def test_restart_skips_invalid_bindings_and_keeps_valid_ones(self):
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(self.event("session-1", 100))
+        supported = list(self.worker.bindings.values())
+        invalid = [{}, "not a binding", {"host": "herder-tui", "socket": "/tmp/incomplete.sock", "pane": "p1"},
+                   {**supported[0], "unreachable_since": 10**400}]
+        self.worker.bindings_path.write_text(json.dumps([*invalid, *supported]))
+        restarted = pr_worker.Tracker()
+        self.addCleanup(restarted.close)
+        self.assertEqual(restarted.lookup("/tmp/herdr.sock", "w1:p1")["session"], "session-1")
+        self.assertEqual(len(restarted.bindings), 1)
+
     def test_restart_ignores_unsupported_bindings_without_losing_session_prs(self):
         with pr_tracker.locked_store("session-1") as path:
             pr_tracker.save_prs(path, [{"repo": "a/b", "number": 1}])
