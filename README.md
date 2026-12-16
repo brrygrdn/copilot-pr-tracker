@@ -11,9 +11,11 @@ The tracker shows GitHub's native stacks base to tip and drops merged or closed 
 On the machine running Copilot CLI, install Python 3 and the GitHub CLI (`gh`). Run `gh auth status` to confirm you're signed in to GitHub.com with the account you use for your PRs. You also need access to this private repository:
 
 ```sh
-copilot plugin install brrygrdn/copilot-pr-tracker
+copilot plugin marketplace add brrygrdn/copilot-pr-tracker
+copilot plugin install copilot-pr-tracker@copilot-pr-tracker
 ```
 
+Direct repository installs are deprecated; use the marketplace commands above.
 Set up the [shared worker](#worker-setup), then follow the instructions for your terminal.
 
 ## Using with Herdr Desktop

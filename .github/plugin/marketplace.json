@@ -1,0 +1,14 @@
+{
+  "name": "copilot-pr-tracker",
+  "owner": {
+    "name": "brrygrdn"
+  },
+  "plugins": [
+    {
+      "name": "copilot-pr-tracker",
+      "description": "Track Copilot-created pull requests in Herdr Desktop and Herdr TUI.",
+      "version": "0.1.0",
+      "source": "."
+    }
+  ]
+}
