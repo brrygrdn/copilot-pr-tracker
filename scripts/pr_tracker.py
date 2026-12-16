@@ -279,6 +279,45 @@ def save_prs(path, prs):
             os.unlink(name)
 
 
+def removed_path(path):
+    return path.with_name("copilot-pr-tracker-removed.json")
+
+
+def load_removed(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        path.chmod(0o600)
+    except FileNotFoundError:
+        return set()
+    if not isinstance(data, list):
+        raise ValueError("invalid removed PR list")
+    removed = set()
+    for pr in data:
+        if (not isinstance(pr, dict) or not isinstance(pr.get("repo"), str)
+                or not REPOSITORY.fullmatch(pr["repo"])
+                or type(pr.get("number")) is not int or pr["number"] < 1):
+            raise ValueError("invalid removed PR")
+        removed.add((pr["repo"].lower(), pr["number"]))
+    return removed
+
+
+def save_removed(path, removed):
+    if not removed:
+        path.unlink(missing_ok=True)
+        return
+    data = [{"repo": repo, "number": number} for repo, number in sorted(removed)]
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
+            name = output.name
+            json.dump(data, output, indent=1)
+            output.write("\n")
+        os.replace(name, path)
+    finally:
+        if name and os.path.exists(name):
+            os.unlink(name)
+
+
 def report(prs, pane=None, sequence=None, socket=None):
     pane = pane or os.environ["HERDR_PANE_ID"]
     command = [os.environ.get("HERDR_BIN_PATH") or "herdr", "pane", "report-metadata", pane,
@@ -597,6 +636,7 @@ def main(argv=None):
     for command in ("session-start", "session-end", "post-tool", "refresh", "list", "pick"):
         commands.add_parser(command)
     commands.add_parser("add").add_argument("url", help="https://github.com/owner/repo/pull/123")
+    commands.add_parser("remove").add_argument("url", help="https://github.com/owner/repo/pull/123")
     args = parser.parse_args(argv)
     hook = args.command in {"session-start", "session-end", "post-tool"}
     try:
@@ -616,14 +656,20 @@ def main(argv=None):
             target = current_location()
             if not target:
                 raise ValueError("run this command inside Herdr")
-            if args.command == "add":
+            if args.command in {"add", "remove"}:
                 ref = parse_pr_url(args.url)
                 if not ref:
                     raise ValueError("expected a github.com PR URL: https://github.com/owner/repo/pull/123")
-                worker_request({"action": "hook-event", "event": "post-tool", "session": session,
-                                "timestamp": time.time_ns() // 1_000_000, "pane": target["pane"],
-                                "socket": target["socket"], "host": target["host"], "refs": [ref]}, timeout=25)
-            result = worker_request(dict(target, action="refresh", session=session))
+                if args.command == "add":
+                    worker_request({"action": "hook-event", "event": "post-tool", "session": session,
+                                    "timestamp": time.time_ns() // 1_000_000, "pane": target["pane"],
+                                    "socket": target["socket"], "host": target["host"], "refs": [ref]},
+                                   timeout=25)
+                    result = worker_request(dict(target, action="refresh", session=session))
+                else:
+                    result = worker_request(dict(target, action="remove", session=session, ref=ref))
+            else:
+                result = worker_request(dict(target, action="refresh", session=session))
             result["host"] = target["host"]
             for error in result.get("errors", []):
                 print(f"copilot-pr-tracker: {error}", file=sys.stderr)
@@ -631,7 +677,8 @@ def main(argv=None):
             with locked_store(session, migrate=False) as path:
                 result["prs"] = load_prs(path)
         print(json.dumps(result, indent=2))
-        return 0 if result.get("refreshed", True) and result.get("statusRefreshed", True) else 1
+        return 0 if result.get("refreshed", result.get("published", True)) \
+            and result.get("statusRefreshed", True) else 1
     except Exception as error:
         message = str(error)
         print(f"copilot-pr-tracker: {type(error).__name__}: {message}", file=sys.stderr)

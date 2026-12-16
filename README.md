@@ -87,10 +87,11 @@ Reload the config. In the Copilot pane, press `prefix+shift+o` to list all its t
 | Command | What it does |
 | --- | --- |
 | `/copilot-pr-tracker:add https://github.com/owner/repo/pull/123` | Track a PR the plugin missed. |
+| `/copilot-pr-tracker:remove https://github.com/owner/repo/pull/123` | Stop tracking a PR in this session. |
 | `/copilot-pr-tracker:list` | Show every saved PR in this session without contacting GitHub. |
 | `/copilot-pr-tracker:refresh` | Refresh the session's list and statuses from GitHub. |
 
-The tracker automatically picks up supported `gh pr create` and GitHub MCP `create_pull_request` calls. Use `add` for PRs created in a browser or before the plugin was installed. `add` and `refresh` need a tracked pane and a running worker to refresh.
+The tracker automatically picks up supported `gh pr create` and GitHub MCP `create_pull_request` calls. Use `add` for PRs created in a browser or before the plugin was installed. `remove` removes only the given PR from this session, even if a later stack refresh discovers it again; creating or adding that PR again will resume tracking it. It does not close the GitHub PR. `add`, `remove`, and `refresh` need a tracked pane and a running worker.
 
 ## Worker setup
 

@@ -258,6 +258,17 @@ class PersistenceTests(unittest.TestCase):
                          ["hook-event", "refresh"])
         self.assertIn("ValueError: refresh timed out", "".join(call.args[0] for call in stderr.write.call_args_list))
 
+    def test_manual_remove_sends_exact_pr_reference_to_worker(self):
+        response = {"sessionId": "session-1", "removed": True, "published": True, "prs": []}
+        with mock.patch.object(pr_tracker, "worker_request", return_value=response) as worker_request:
+            code, result = self.manual_command("remove", "https://github.com/acme/app/pull/42")
+        self.assertEqual((code, result), (0, response))
+        self.assertEqual(worker_request.call_args.args[0], {
+            "action": "remove", "host": "herder-tui", "socket": "/tmp/herdr.sock", "pane": "w1:p1",
+            "session": "session-1", "ref": ("acme/app", 42),
+        })
+        self.assertNotIn("refresh", [call.args[0]["action"] for call in worker_request.call_args_list])
+
     def test_manual_commands_reject_bad_inputs_without_side_effects(self):
         cases = [
             (("list",), {"session": ""}, {}),
@@ -265,6 +276,8 @@ class PersistenceTests(unittest.TestCase):
             (("refresh",), {}, {"HERDR_ENV": "0"}),
             (("add", "https://github.com/acme/app/pull/2;echo"), {}, {}),
             (("add", "https://other.example/acme/app/pull/2"), {}, {}),
+            (("remove", "https://github.com/acme/app/pull/2;echo"), {}, {}),
+            (("remove", "https://other.example/acme/app/pull/2"), {}, {}),
         ]
         for args, kwargs, env in cases:
             with self.subTest(args=args, kwargs=kwargs, env=env):

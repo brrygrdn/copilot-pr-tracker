@@ -1036,6 +1036,37 @@ class OwnershipTests(unittest.TestCase):
         self.assertFalse(result["statusRefreshed"])
         self.assertEqual(result["prs"][0]["number"], 3)
 
+    def test_remove_stays_removed_after_stack_refresh_until_captured_again(self):
+        event = self.event("session-1", 100)
+        original = [{"repo": "a/b", "number": number, "title": "", "base": "", "head": ""}
+                    for number in (1, 2)]
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, original)
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+            result = self.worker.request({
+                **event, "host": "herder-tui", "action": "remove", "ref": ["a/b", 2],
+            })
+        self.assertTrue(result["removed"])
+        self.assertTrue(result["published"])
+        self.assertEqual([pr["number"] for pr in result["prs"]], [1])
+        self.assertEqual([pr["number"] for pr in self.reports[-1][0]], [1])
+
+        restarted = pr_worker.Tracker()
+        self.addCleanup(restarted.close)
+        with mock.patch.object(pr_tracker, "reconcile", side_effect=lambda prs, deadline: (original, [])), \
+             mock.patch.object(pr_status, "fetch_statuses", return_value={
+                 ("a/b", 1): "ready", ("a/b", 2): "ready"}):
+            self.assertEqual(restarted.refresh("session-1"), (True, True, []))
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual([pr["number"] for pr in pr_tracker.load_prs(path)], [1])
+
+        with mock.patch.object(restarted, "schedule"):
+            restarted.capture({"session": "session-1", "refs": [["a/b", 2]]})
+        with pr_tracker.locked_store("session-1") as path:
+            self.assertEqual([pr["number"] for pr in pr_tracker.load_prs(path)], [1, 2])
+            self.assertEqual(pr_tracker.load_removed(pr_tracker.removed_path(path)), set())
+
 
 class WorkerIntegrationTests(unittest.TestCase):
     def test_worker_checks_panes_every_five_minutes_and_refreshes_every_fifteen(self):

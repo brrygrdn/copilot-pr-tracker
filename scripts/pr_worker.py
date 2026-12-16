@@ -322,15 +322,22 @@ class Tracker:
             raise ValueError("invalid capture")
         with pr_tracker.locked_store(session) as path:
             prs = pr_tracker.load_prs(path)
+            removed_path = pr_tracker.removed_path(path)
+            removed = pr_tracker.load_removed(removed_path)
             known = {(p["repo"].lower(), p["number"]) for p in prs}
+            captured = set()
             for ref in refs:
                 if (not isinstance(ref, (list, tuple)) or len(ref) != 2 or not isinstance(ref[0], str)
                         or not pr_tracker.REPOSITORY.fullmatch(ref[0]) or type(ref[1]) is not int or ref[1] < 1):
                     raise ValueError("invalid PR reference")
-                if (ref[0].lower(), ref[1]) not in known:
+                key = (ref[0].lower(), ref[1])
+                captured.add(key)
+                if key not in known:
                     prs.append({"repo": ref[0], "number": ref[1], "title": "", "base": "", "head": ""})
-                    known.add((ref[0].lower(), ref[1]))
+                    known.add(key)
             pr_tracker.save_prs(path, prs)
+            if removed & captured:
+                pr_tracker.save_removed(removed_path, removed - captured)
         bindings = self.session_bindings(session)
         for binding in bindings:
             self.publish_current(binding)
@@ -395,6 +402,8 @@ class Tracker:
     def refresh_once(self, session, requesting_binding=None):
         with pr_tracker.locked_store(session) as path:
             snapshot = pr_tracker.load_prs(path)
+            removed_path = pr_tracker.removed_path(path)
+            removed = pr_tracker.load_removed(removed_path)
         refreshed = status_refreshed = True
         errors = []
         candidate = snapshot
@@ -413,6 +422,8 @@ class Tracker:
                         errors.append(message)
                         print(f"copilot-pr-tracker: {message}", file=sys.stderr)
                     refreshed = False
+                candidate = [pr for pr in candidate
+                             if (pr["repo"].lower(), pr["number"]) not in removed]
                 if attempt and not reconciled:
                     break
                 statuses, status_errors = self.fetch_statuses(candidate[:pr_tracker.SLOTS])
@@ -428,7 +439,8 @@ class Tracker:
             candidate = [pr for pr in candidate
                          if (pr["repo"].lower(), pr["number"]) not in confirmed_closed]
         with pr_tracker.locked_store(session) as path:
-            if pr_tracker.load_prs(path) != snapshot:
+            if (pr_tracker.load_prs(path) != snapshot
+                    or pr_tracker.load_removed(pr_tracker.removed_path(path)) != removed):
                 return False, False, ["PR list changed during refresh"]
             if candidate != snapshot:
                 pr_tracker.save_prs(path, candidate)
@@ -444,6 +456,30 @@ class Tracker:
             errors.append("the requesting pane was not updated")
             refreshed = status_refreshed = False
         return refreshed, status_refreshed, errors
+
+    def remove_pr(self, session, ref, requesting_binding):
+        key = (ref[0].lower(), ref[1])
+        with pr_tracker.locked_store(session) as path:
+            prs = pr_tracker.load_prs(path)
+            removed_prs = [pr for pr in prs if (pr["repo"].lower(), pr["number"]) == key]
+            remaining = [pr for pr in prs if (pr["repo"].lower(), pr["number"]) != key]
+            if removed_prs:
+                removed_path = pr_tracker.removed_path(path)
+                removed = pr_tracker.load_removed(removed_path)
+                removed.add(key)
+                pr_tracker.save_removed(removed_path, removed)
+                pr_tracker.save_prs(path, remaining)
+        errors, requester_updated = [], False
+        for binding in self.session_bindings(session):
+            published = self.publish_current(binding)
+            if binding["generation"] == requesting_binding["generation"]:
+                requester_updated = published is True
+            if published is False:
+                errors.append(f"could not report PRs to Herdr pane {binding['pane']}")
+        if not requester_updated:
+            errors.append("the requesting pane was not updated")
+        return {"sessionId": session, "removed": bool(removed_prs), "published": requester_updated,
+                "errors": errors, "prs": remaining}
 
     def sweep(self):
         with self.lock:
@@ -524,13 +560,13 @@ class Tracker:
         binding = self.lookup(socket, pane)
         host = request.get("host", HERDR_TUI_HOST)
         session = request.get("session")
-        if (action == "refresh" and binding and binding["host"] == host == HERDR_CORE_HOST
+        if (action in {"refresh", "remove"} and binding and binding["host"] == host == HERDR_CORE_HOST
                 and binding["session"] != session):
             self.start({"session": session, "socket": socket, "pane": pane, "host": host,
                         "timestamp": time.time_ns() // 1_000_000}, schedule_refresh=False,
                        if_process_changed=True)
             binding = self.lookup(socket, pane)
-        elif action == "refresh" and not binding:
+        elif action in {"refresh", "remove"} and not binding:
             self.start({"session": session, "socket": socket, "pane": pane, "host": host,
                         "timestamp": time.time_ns() // 1_000_000}, schedule_refresh=False, if_missing=True)
             binding = self.lookup(socket, pane)
@@ -541,6 +577,15 @@ class Tracker:
             return binding
         if binding["session"] != session:
             raise ValueError("the pane belongs to a different Copilot session")
+        if action == "remove":
+            ref = request.get("ref")
+            if (not isinstance(ref, (list, tuple)) or len(ref) != 2 or not isinstance(ref[0], str)
+                    or not pr_tracker.REPOSITORY.fullmatch(ref[0])
+                    or type(ref[1]) is not int or ref[1] < 1):
+                raise ValueError("invalid PR reference")
+            if binding["host"] != HERDR_TUI_HOST:
+                self.check_binding(binding)
+            return self.remove_pr(session, ref, binding)
         if action != "refresh":
             raise ValueError("invalid command")
         if binding["host"] != HERDR_TUI_HOST:
