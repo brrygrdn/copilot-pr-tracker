@@ -1,6 +1,7 @@
 import concurrent.futures
 import fcntl
 import json
+import math
 import os
 import socketserver
 import subprocess
@@ -89,12 +90,34 @@ class Tracker:
         if not isinstance(bindings, list):
             raise ValueError("invalid pane bindings")
         self.bindings = {}
-        for item in bindings:
-            host = item.setdefault("host", HERDR_TUI_HOST)
+        for index, item in enumerate(bindings):
+            if not isinstance(item, dict):
+                print(f"copilot-pr-tracker: ignoring invalid pane binding at index {index}", file=sys.stderr)
+                continue
+            host = item.get("host", HERDR_TUI_HOST)
             host = LEGACY_HOSTS.get(host, host) if isinstance(host, str) else host
+            if not isinstance(host, str) or host not in HOST_ADAPTERS:
+                continue
+            socket, pane = item.get("socket"), item.get("pane")
+            session, timestamp = item.get("session"), item.get("timestamp")
+            terminal, generation = item.get("terminal"), item.get("generation")
+            unreachable = item.get("unreachable_since")
+            invalid_unreachable = "unreachable_since" in item and type(unreachable) not in (int, float)
+            if not invalid_unreachable and "unreachable_since" in item:
+                try:
+                    invalid_unreachable = not math.isfinite(unreachable)
+                except OverflowError:
+                    invalid_unreachable = True
+            if (not isinstance(socket, str) or not socket or not isinstance(pane, str) or not pane
+                    or not isinstance(session, str) or not pr_tracker.SESSION_ID.fullmatch(session)
+                    or type(timestamp) is not int or timestamp < 0
+                    or not isinstance(terminal, str) or not terminal
+                    or not isinstance(generation, str) or not generation
+                    or invalid_unreachable):
+                print(f"copilot-pr-tracker: ignoring invalid pane binding at index {index}", file=sys.stderr)
+                continue
             item["host"] = host
-            if isinstance(host, str) and host in HOST_ADAPTERS:
-                self.bindings[item["socket"], item["pane"]] = item
+            self.bindings[socket, pane] = item
         self.unavailable = set(self.bindings)
         for legacy in self.directory.parent.glob("*.json"):
             if not pr_tracker.SESSION_ID.fullmatch(legacy.stem):
