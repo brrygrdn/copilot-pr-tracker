@@ -61,6 +61,21 @@ class DetectionTests(unittest.TestCase):
         self.assertTrue(pr_tracker.is_gh_pr_create("url=$(gh pr create)"))
         self.assertFalse(pr_tracker.is_gh_pr_create('echo "unterminated'))
 
+    def test_detects_pr_create_with_global_repo_flag(self):
+        event = shell_event("gh --repo acme/app pr create", "https://github.com/acme/app/pull/42")
+        self.assertEqual(pr_tracker.created_prs(event), [("acme/app", 42)])
+
+    def test_detects_pr_create_with_attached_global_repo_flag(self):
+        for flag in ("-R=acme/app", "-Racme/app"):
+            with self.subTest(flag=flag):
+                event = shell_event(f"gh {flag} pr create", "https://github.com/acme/app/pull/42")
+                self.assertEqual(pr_tracker.created_prs(event), [("acme/app", 42)])
+
+    def test_ignores_command_separators_inside_quoted_arguments(self):
+        command = "printf '%s\\n' ';' gh pr create; cat saved-pr-url.txt"
+        event = shell_event(command, "https://github.com/acme/app/pull/42")
+        self.assertEqual(pr_tracker.created_prs(event), [])
+
     def test_ignores_commands_inside_heredocs(self):
         command = "cat <<'EOF'\ngh pr create\nEOF\n"
         self.assertEqual(pr_tracker.created_prs(shell_event(command, "https://github.com/acme/app/pull/42")), [])
