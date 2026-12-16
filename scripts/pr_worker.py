@@ -204,7 +204,7 @@ class Tracker:
                 prs = pr_tracker.load_prs(path)
             return self.try_publish(binding, prs)
 
-    def start(self, event):
+    def start(self, event, schedule_refresh=True, if_missing=False):
         session, socket, pane, timestamp = (event.get(k) for k in ("session", "socket", "pane", "timestamp"))
         host = event.get("host", HERDR_TUI_HOST)
         if (not isinstance(session, str) or not pr_tracker.SESSION_ID.fullmatch(session)
@@ -214,6 +214,8 @@ class Tracker:
         key = (socket, pane)
         with self.pane_lock(key):
             old = self.lookup(socket, pane)
+            if if_missing and old:
+                return
             if old and timestamp <= old["timestamp"]:
                 return
             target = {"host": host, "socket": socket, "pane": pane}
@@ -229,7 +231,8 @@ class Tracker:
                 prs = pr_tracker.load_prs(path)
                 self.replace_binding(key, binding)
             self.try_publish(binding, prs)
-            self.schedule(session)
+            if schedule_refresh:
+                self.schedule(session)
 
     def end(self, event):
         session, socket, pane, timestamp = (event.get(k) for k in ("session", "socket", "pane", "timestamp"))
@@ -366,7 +369,7 @@ class Tracker:
             errors.extend(status_errors)
             status_refreshed = not status_errors
             candidate = [dict(pr) for pr in candidate]
-            for pr in candidate[:pr_tracker.SLOTS]:
+            for pr in candidate:
                 status = statuses.get((pr["repo"].lower(), pr["number"]), "unknown")
                 pr["status"] = status if status in pr_tracker.STATUSES else "unknown"
             candidate = [pr for pr in candidate
@@ -414,12 +417,19 @@ class Tracker:
                             continue
                     self.replace_binding(key, None)
                 elif recovering:
+                    try:
+                        with pr_tracker.locked_store(binding["session"]) as path:
+                            prs = pr_tracker.load_prs(path)
+                    except FileNotFoundError:
+                        if self.try_publish_empty(binding):
+                            self.replace_binding(key, None)
+                        else:
+                            self.note_unreachable(key, binding)
+                        continue
                     if "unreachable_since" in binding:
                         self.set_unreachable_since(binding, None)
                     with self.lock:
                         self.unavailable.discard(key)
-                    with pr_tracker.locked_store(binding["session"]) as path:
-                        prs = pr_tracker.load_prs(path)
                     self.try_publish(binding, prs)
                     self.schedule(binding["session"])
 
@@ -444,12 +454,17 @@ class Tracker:
             return self.event(request)
         socket, pane = request.get("socket"), request.get("pane")
         binding = self.lookup(socket, pane)
-        if not binding or binding["host"] != request.get("host", HERDR_TUI_HOST):
+        host = request.get("host", HERDR_TUI_HOST)
+        session = request.get("session")
+        if action == "refresh" and not binding:
+            self.start({"session": session, "socket": socket, "pane": pane, "host": host,
+                        "timestamp": time.time_ns() // 1_000_000}, schedule_refresh=False, if_missing=True)
+            binding = self.lookup(socket, pane)
+        if not binding or binding["host"] != host:
             raise ValueError("the active pane is not tracked yet; wait for its start event or resume Copilot")
         if action == "lookup":
             self.check_binding(binding)
             return binding
-        session = request.get("session")
         if binding["session"] != session:
             raise ValueError("the pane belongs to a different Copilot session")
         if action != "refresh":
