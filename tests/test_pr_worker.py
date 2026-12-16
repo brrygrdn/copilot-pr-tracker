@@ -628,6 +628,22 @@ class OwnershipTests(unittest.TestCase):
         with pr_tracker.locked_store("session-1") as path:
             self.assertEqual(pr_tracker.load_prs(path), [dict(promoted, status="checks")])
 
+    def test_refresh_marks_unchecked_overflow_prs_unknown(self):
+        event = self.event("session-1", 100)
+        prs = [{"repo": "a/b", "number": number, "status": "ready"} for number in range(1, 10)]
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, prs)
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(event)
+        statuses = {(pr["repo"], pr["number"]): "checks" for pr in prs[:pr_tracker.SLOTS]}
+        with mock.patch.object(pr_tracker, "reconcile", return_value=(prs, [])), \
+             mock.patch.object(self.worker, "fetch_statuses", return_value=(statuses, [])):
+            self.worker.refresh(event["session"])
+        with pr_tracker.locked_store("session-1") as path:
+            saved = pr_tracker.load_prs(path)
+        self.assertEqual([pr["status"] for pr in saved],
+                         ["checks"] * pr_tracker.SLOTS + ["unknown"])
+
     def test_closed_pr_reconciliation_failure_keeps_other_statuses(self):
         event = self.event("session-1", 100)
         prs = [{"repo": "a/b", "number": 1}, {"repo": "a/b", "number": 2}]
