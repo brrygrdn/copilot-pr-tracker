@@ -364,7 +364,7 @@ class Tracker:
             errors.extend(status_errors)
             status_refreshed = not status_errors
             candidate = [dict(pr) for pr in candidate]
-            for pr in candidate[:pr_tracker.SLOTS]:
+            for pr in candidate:
                 status = statuses.get((pr["repo"].lower(), pr["number"]), "unknown")
                 pr["status"] = status if status in pr_tracker.STATUSES else "unknown"
             candidate = [pr for pr in candidate if statuses.get((pr["repo"].lower(), pr["number"])) != "closed"]
