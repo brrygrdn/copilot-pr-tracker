@@ -16,7 +16,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import pr_core
 import pr_status
-import pr_rex
 import pr_tracker
 import pr_worker
 
@@ -143,6 +142,21 @@ class OwnershipTests(unittest.TestCase):
         restarted = pr_worker.Tracker()
         self.addCleanup(restarted.close)
         self.assertEqual(restarted.lookup("/tmp/herdr.sock", "w1:p1")["session"], "session-1")
+
+    def test_restart_ignores_retired_rex_bindings_without_losing_session_prs(self):
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, [{"repo": "a/b", "number": 1}])
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(self.event("session-1", 100))
+        retired = {"host": "rex", "socket": "unix:///tmp/rex.sock", "pane": "block:1", "session": "session-1"}
+        self.worker.bindings_path.write_text(json.dumps([retired, *self.worker.bindings.values()]))
+        restarted = pr_worker.Tracker()
+        self.addCleanup(restarted.close)
+        self.assertIsNone(restarted.lookup(retired["socket"], retired["pane"]))
+        self.reports.clear()
+        with mock.patch.object(restarted, "schedule"):
+            restarted.sweep()
+        self.assertEqual(self.reports[-1][0], [{"repo": "a/b", "number": 1}])
 
     def test_legacy_binding_without_host_defaults_to_herdr(self):
         binding = {"session": "session-1", "socket": "/tmp/herdr.sock", "pane": "w1:p1",
@@ -297,16 +311,6 @@ class OwnershipTests(unittest.TestCase):
                 sweep.result(timeout=5)
         self.assertIsNone(self.worker.lookup(slow["socket"], slow["pane"]))
 
-    def test_rex_clear_treats_a_missing_pane_as_already_cleared(self):
-        target = pr_rex.location("unix:///tmp/rex/server.sock",
-                                 "block:12345678-1234-1234-1234-123456789abc")
-        rex = pr_rex.RexAdapter()
-        path, _ = rex.panel_path(target)
-        path.write_text("{}")
-        with mock.patch.object(rex, "api", return_value={"results": []}):
-            rex.clear(target)
-        self.assertFalse(path.exists())
-
     def test_capture_is_saved_without_an_active_pane_and_deduplicated(self):
         event = {"session": "old-session", "refs": [["a/b", 1], ["A/b", 1], ["a/b", 2]]}
         self.worker.capture(event)
@@ -452,155 +456,6 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(decoded["total"], len(prs))
         self.assertGreater(len(decoded["prs"]), 8)
         self.assertEqual([p["number"] for p in decoded["prs"]], list(range(1, len(decoded["prs"]) + 1)))
-
-    def test_rex_hook_binds_only_the_copilot_process_that_sent_it(self):
-        block = "block:12345678-1234-1234-1234-123456789abc"
-        server = "unix:///tmp/rex/server.sock"
-        canonical = pr_rex.location(server, block)["socket"]
-        payload = {"sessionId": "session-1", "timestamp": 100}
-        with mock.patch.object(pr_rex.RexAdapter, "inspect", side_effect=[
-                {"agent": "copilot", "terminal_id": "42:start"},
-                {"agent": "copilot", "terminal_id": "42:start"},
-                {"agent": "copilot", "terminal_id": "42:start"},
-                {"agent": "copilot", "terminal_id": "43:start"},
-        ]):
-            def dispatch(request, **_kwargs):
-                return self.worker.request(request)
-
-            with mock.patch.dict(os.environ, {"REX_BLOCK": block, "REX_SERVER": server, "HERDR_ENV": "0",
-                                               "HERDR_PANE_ID": "", "HERDR_SOCKET_PATH": ""}), \
-                 mock.patch.object(pr_tracker, "store_dir", return_value=self.worker.directory.parent), \
-                 mock.patch.object(pr_tracker, "worker_request", side_effect=dispatch), \
-                 mock.patch.object(self.worker, "schedule") as schedule, \
-                 mock.patch.object(pr_worker.REX, "publish", return_value=True):
-                pr_tracker.handle_event("session-start", payload)
-                pr_tracker.handle_event("session-start", dict(payload, timestamp=200, sessionId="new-session"))
-        binding = self.worker.lookup(canonical, block)
-        self.assertEqual((binding["host"], binding["session"]), ("rex", "session-1"))
-        schedule.assert_called_once_with("session-1")
-        self.assertFalse(self.reports)
-
-    def test_rex_inspects_a_block_in_its_own_session(self):
-        target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")
-        block = target["pane"]
-
-        def rex_command(argv, **kwargs):
-            if argv[argv.index("call") + 1:] != ["-s", block, "-b", block, "process"]:
-                return subprocess.CompletedProcess(argv, 3, "", "block not found in current session")
-            return subprocess.CompletedProcess(argv, 0, '{"foreground":{"name":"copilot","pid":42}}', "")
-
-        with mock.patch.object(pr_rex.subprocess, "run", side_effect=rex_command), \
-             mock.patch.object(pr_rex, "process_identity", return_value="42:start"):
-            self.assertEqual(pr_worker.REX.inspect(target), {"agent": "copilot", "terminal_id": "42:start"})
-
-    def test_rex_publish_creates_one_status_panel_next_to_the_copilot_block(self):
-        target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")
-        binding = {**target, "session": "session-1"}
-        label = pr_worker.REX.panel_path(binding)[1]
-        view = {"windows": [{"layers": [{"blocks": []}]}]}
-        panel_view = {"windows": [{"layers": [{"blocks": [{
-            "block_id": "block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "label": label,
-        }]}]}]}
-        moved = "session:87654321-4321-4321-4321-cba987654321"
-        with mock.patch.object(pr_worker.REX, "api", side_effect=[
-                {"results": [{"status": "resolved", "target": {
-                    "kind": "session", "session_id": "session:12345678-1234-1234-1234-123456789abc"}}]},
-                view,
-                {"revision": 42},
-                panel_view,
-                {"revision": 43},
-                {"results": [{"status": "resolved", "target": {"kind": "session", "session_id": moved}}]},
-                panel_view,
-        ]) as api:
-            self.assertTrue(pr_worker.REX.publish(binding, [
-                {"repo": "a/b", "number": 1, "status": "ready"},
-            ]))
-            self.assertTrue(pr_worker.REX.publish(binding, [
-                {"repo": "a/b", "number": 1, "status": "checks"},
-            ]))
-        create = api.call_args_list[2].args
-        self.assertEqual(create[0], binding)
-        self.assertEqual(create[1], "session.new_split")
-        args = create[2]
-        self.assertEqual(args["anchor_id"], target["pane"])
-        self.assertEqual((args["direction"], args["side"], args["ratio"]), ("vertical", "after", 0.85))
-        self.assertFalse(args["focus"])
-        self.assertEqual(args["layout"]["block"]["label"].split(" [", 1)[0], "Copilot PRs")
-        self.assertIn("pr_panel.py", args["layout"]["block"]["options"]["command"][1])
-        self.assertEqual(api.call_args_list[3], mock.call(binding, "session.view", {},
-                                                       session="session:12345678-1234-1234-1234-123456789abc"))
-        self.assertEqual(api.call_args_list[4], mock.call(binding, "session.resize_pane", {
-            "direction": "vertical",
-            "before_block_id": target["pane"],
-            "after_block_id": "block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-            "ratio": 0.85,
-        }, session="session:12345678-1234-1234-1234-123456789abc"))
-        self.assertEqual(api.call_count, 7)
-        self.assertEqual(api.call_args_list[6], mock.call(binding, "session.view", {}, session=moved))
-        self.assertEqual(binding["panel"], "block:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
-        path, _ = pr_worker.REX.panel_path(binding)
-        panel_state = json.loads(path.read_text())
-        self.assertEqual(panel_state["session"], "session-1")
-        self.assertEqual(panel_state["prs"][0]["status"], "checks")
-
-    def test_rex_panel_layout_uses_worker_environment(self):
-        binding = {"pane": "copilot"}
-        cases = [
-            (None, None, 0.85, "vertical"),
-            ("0.25", "horizontal", 0.75, "horizontal"),
-            ("0.3", "vertical", 0.7, "vertical"),
-            ("0.25", "diagonal", 0.75, "vertical"),
-            ("invalid", "horizontal", 0.85, "horizontal"),
-            ("", "vertical", 0.85, "vertical"),
-            ("0", "vertical", 0.85, "vertical"),
-            ("1", "vertical", 0.85, "vertical"),
-            ("-0.1", "vertical", 0.85, "vertical"),
-            ("1.1", "vertical", 0.85, "vertical"),
-            ("nan", "vertical", 0.85, "vertical"),
-            ("inf", "vertical", 0.85, "vertical"),
-            ("1e-100", "vertical", 0.85, "vertical"),
-        ]
-        for size, orientation, ratio, direction in cases:
-            env = {key: value for key, value in (
-                ("COPILOT_PRS_PANEL_SIZE", size),
-                ("COPILOT_PRS_PANEL_ORIENTATION", orientation),
-            ) if value is not None}
-            with self.subTest(size=size, orientation=orientation), \
-                 mock.patch.dict(os.environ, env, clear=True), \
-                 mock.patch.object(pr_worker.REX, "session", return_value="rex-session"), \
-                 mock.patch.object(pr_worker.REX, "panel_block", side_effect=[None, "panel"]), \
-                 mock.patch.object(pr_worker.REX, "api") as api:
-                pr_worker.REX.ensure_panel(binding, Path("/tmp/panel.json"), "Copilot PRs")
-                self.assertEqual([call.args[1] for call in api.call_args_list],
-                                 ["session.new_split", "session.resize_pane"])
-                for call in api.call_args_list:
-                    self.assertEqual(call.args[2]["direction"], direction)
-                    self.assertAlmostEqual(call.args[2]["ratio"], ratio)
-
-    def test_rex_clear_ignores_a_block_whose_session_is_gone(self):
-        target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")
-        with mock.patch.object(pr_worker.REX, "api", return_value={"results": [{"status": "not_found"}]}) as api:
-            pr_worker.REX.clear({**target, "session": "session-1", "rex_session": "session:gone"})
-        self.assertEqual([call.args[1] for call in api.call_args_list], ["target.resolve"])
-
-    def test_rex_panel_is_closed_when_the_copilot_process_leaves_its_block(self):
-        target = pr_rex.location("unix:///tmp/rex/server.sock", "block:12345678-1234-1234-1234-123456789abc")
-        binding = {**target, "host": "rex", "session": "session-1", "timestamp": 100,
-                   "terminal": "42:start"}
-        self.worker.bindings[(target["socket"], target["pane"])] = binding
-        with mock.patch.object(pr_worker.REX, "inspect", return_value={
-                "agent": "copilot", "terminal_id": "43:start"}), \
-             mock.patch.object(pr_worker.REX, "clear") as clear:
-            self.worker.sweep()
-        clear.assert_called_once_with(binding)
-        self.assertIsNone(self.worker.lookup(target["socket"], target["pane"]))
-
-    def test_rex_process_identity_is_stable_across_timezones(self):
-        with mock.patch.dict(os.environ, {"TZ": "UTC"}):
-            utc_identity = pr_rex.process_identity(os.getpid())
-        with mock.patch.dict(os.environ, {"TZ": "Asia/Tokyo"}):
-            tokyo_identity = pr_rex.process_identity(os.getpid())
-        self.assertEqual(utc_identity, tokyo_identity)
 
     def test_older_start_does_not_replace_newer_binding(self):
         with mock.patch.object(self.worker, "schedule"):

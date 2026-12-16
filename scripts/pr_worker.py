@@ -11,7 +11,6 @@ import uuid
 from weakref import WeakValueDictionary
 
 import pr_core
-import pr_rex
 import pr_status
 import pr_tracker
 
@@ -63,7 +62,6 @@ class HerdrAdapter:
 
 
 HERDR = HerdrAdapter()
-REX = pr_rex.RexAdapter()
 CORE = pr_core.CoreAdapter()
 
 
@@ -88,7 +86,7 @@ class Tracker:
             raise ValueError("invalid pane bindings")
         for item in bindings:
             item.setdefault("host", "herdr")
-        self.bindings = {(item["socket"], item["pane"]): item for item in bindings}
+        self.bindings = {(item["socket"], item["pane"]): item for item in bindings if item["host"] != "rex"}
         self.unavailable = set(self.bindings)
         for legacy in self.directory.parent.glob("*.json"):
             if not pr_tracker.SESSION_ID.fullmatch(legacy.stem):
@@ -168,8 +166,6 @@ class Tracker:
     def adapter(self, binding):
         if binding.get("host", "herdr") == "herdr":
             return HERDR
-        if binding["host"] == "rex":
-            return REX
         if binding["host"] == "core":
             return CORE
         raise ValueError(f"unsupported binding host: {binding['host']}")
@@ -216,8 +212,6 @@ class Tracker:
             target = {"host": host, "socket": socket, "pane": pane}
             current = self.adapter(target).inspect(target)
             terminal = current.get("terminal_id")
-            if host == "rex" and terminal != event.get("owner"):
-                return
             if host == "core" and (not terminal or timestamp < current["created_ms"]):
                 return
             if not isinstance(terminal, str) or not terminal or current.get("agent") != "copilot":
@@ -404,8 +398,7 @@ class Tracker:
                     self.note_unreachable(key, binding)
                     continue
                 if pane.get("terminal_id") != binding["terminal"] or pane.get("agent") != "copilot":
-                    if (binding.get("host") == "rex"
-                            or pane.get("terminal_id") == binding["terminal"] and not pane.get("agent")):
+                    if pane.get("terminal_id") == binding["terminal"] and not pane.get("agent"):
                         if not self.try_publish_empty(binding):
                             self.note_unreachable(key, binding)
                             continue
@@ -453,8 +446,7 @@ class Tracker:
             raise ValueError("invalid command")
         if binding["host"] != "herdr":
             self.check_binding(binding)
-        refreshed, status_refreshed, errors = self.refresh(
-            session, requesting_binding=None if binding["host"] == "rex" else binding)
+        refreshed, status_refreshed, errors = self.refresh(session, requesting_binding=binding)
         with pr_tracker.locked_store(session) as path:
             prs = pr_tracker.load_prs(path)
         return {"sessionId": session, "refreshed": refreshed, "statusRefreshed": status_refreshed,

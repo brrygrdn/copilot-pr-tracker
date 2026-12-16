@@ -1,12 +1,12 @@
 # Copilot PR tracker
 
-Track pull requests from a Copilot CLI session in Herdr or Rex.
+Track pull requests from a Copilot CLI session in Herdr Desktop or Herdr TUI.
 
 The tracker shows GitHub's native stacks base to tip and drops merged or closed PRs on refresh.
 
 ## Install
 
-**Upgrading from Rex:** Before updating, remove the `assert(loadfile(plugin .. "/rex/pr_tracker.lua"))({...})` block from `~/.config/rex/init.lua` and run `rex config reload`. The palette script is no longer included.
+**Upgrading from Rex:** Rex support has been removed. Before updating, close any Copilot PRs splits and remove the `assert(loadfile(plugin .. "/rex/pr_tracker.lua"))({...})` block from `~/.config/rex/init.lua` if you added it. Run `rex config reload` after editing. Restart the worker after updating. Saved session PRs are preserved.
 
 On the machine running Copilot CLI, install Python 3 and the GitHub CLI (`gh`). Run `gh auth status` to confirm you're signed in to GitHub.com with the account you use for your PRs. You also need access to this private repository:
 
@@ -82,19 +82,6 @@ Reload the config. In the Copilot pane, press `prefix+shift+o` to list all its t
 
 </details>
 
-## Using with Rex
-
-Run the plugin and worker on the Mac that hosts the Rex session. Start or resume Copilot in Rex, and the **Copilot PRs** pane opens below it after Copilot's first prompt runs its session-start hook. By default, it takes the bottom 15% of the split and shows up to eight PRs, coloured by status. On Mac, use **Cmd-click** to open a PR.
-
-Set these in the **worker's environment** to change the layout (for launchd, use `EnvironmentVariables`; for systemd, use `Environment=`):
-
-| Variable | Default | Values |
-| --- | --- | --- |
-| `COPILOT_PRS_PANEL_SIZE` | `0.15` | PR pane's fraction of the split, greater than `0` and less than `1`, e.g. `0.25` for 25%. |
-| `COPILOT_PRS_PANEL_ORIENTATION` | `vertical` | `vertical` for a footer; `horizontal` for a right sidebar. |
-
-Invalid values fall back to their defaults. Restart the worker after changing its environment. Existing panes keep their layout; close them and refresh to recreate them with the new settings.
-
 ## Copilot commands
 
 | Command | What it does |
@@ -107,9 +94,9 @@ The tracker automatically picks up supported `gh pr create` and GitHub MCP `crea
 
 ## Worker setup
 
-Run **one worker per user**, even if you use both Herdr and Rex. To try it, run `python3 "/absolute/path/to/installed-plugin/scripts/pr_worker.py"` in a separate terminal and leave it running.
+Run **one worker per user** for both Herdr Desktop and TUI. To try it, run `python3 "/absolute/path/to/installed-plugin/scripts/pr_worker.py"` in a separate terminal and leave it running.
 
-Use the same `HOME`, `COPILOT_HOME`, and `XDG_STATE_HOME` for the worker and Copilot. The worker needs `gh` and your terminal's CLI on its `PATH`; otherwise set `HERDR_BIN_PATH` or `REX_BIN_PATH` in the worker's environment to the absolute path from `command -v herdr` or `command -v rex`.
+Use the same `HOME`, `COPILOT_HOME`, and `XDG_STATE_HOME` for the worker and Copilot. The worker needs `gh` on its `PATH`. For Herdr TUI, also put `herdr` on its `PATH` or set `HERDR_BIN_PATH` to the absolute path from `command -v herdr`.
 
 The hooks send session and PR events directly to the worker; they are not queued if it is stopped. Keep the worker running to capture new PRs. It checks tracked panes every five minutes and refreshes PRs on session start or resume, when it captures a PR, and every 15 minutes. It fetches statuses for the first eight PRs; later entries may show `unknown`. If a visible PR unexpectedly shows `unknown` or `checks-unknown`, try refreshing and check the worker log if it persists.
 
