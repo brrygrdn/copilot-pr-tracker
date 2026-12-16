@@ -199,6 +199,10 @@ class Tracker:
                     return None
                 if "unreachable_since" in binding:
                     return False
+            process_id = binding.get("process_id")
+            if (binding["host"] == HERDR_CORE_HOST
+                    and (type(process_id) is not int or process_id < 1)):
+                return None
             # A capture or refresh may have saved a newer list while this pane was busy.
             with pr_tracker.locked_store(binding["session"]) as path:
                 prs = pr_tracker.load_prs(path)
@@ -219,12 +223,17 @@ class Tracker:
             target = {"host": host, "socket": socket, "pane": pane}
             current = self.adapter(target).inspect(target)
             terminal = current.get("terminal_id")
-            if host == HERDR_CORE_HOST and (not terminal or timestamp < current["created_ms"]):
-                return
+            if host == HERDR_CORE_HOST:
+                process_id = current.get("process_id")
+                if (not terminal or timestamp < current["created_ms"]
+                        or type(process_id) is not int or process_id < 1):
+                    return
             if not isinstance(terminal, str) or not terminal or current.get("agent") != "copilot":
                 raise ValueError("pane is not yet a Copilot terminal")
             binding = {**target, "session": session, "timestamp": timestamp,
                        "terminal": terminal, "generation": uuid.uuid4().hex}
+            if host == HERDR_CORE_HOST:
+                binding["process_id"] = current["process_id"]
             with pr_tracker.locked_store(session) as path:
                 prs = pr_tracker.load_prs(path)
                 self.replace_binding(key, binding)
@@ -404,8 +413,14 @@ class Tracker:
                 if pane is None:
                     self.note_unreachable(key, binding)
                     continue
-                if pane.get("terminal_id") != binding["terminal"] or pane.get("agent") != "copilot":
-                    if pane.get("terminal_id") == binding["terminal"] and not pane.get("agent"):
+                process_id = binding.get("process_id")
+                process_changed = (binding["host"] == HERDR_CORE_HOST
+                                   and (type(process_id) is not int or process_id < 1
+                                        or pane.get("process_id") != process_id))
+                if (pane.get("terminal_id") != binding["terminal"] or pane.get("agent") != "copilot"
+                        or process_changed):
+                    if (pane.get("terminal_id") == binding["terminal"]
+                            and (not pane.get("agent") or process_changed)):
                         if not self.try_publish_empty(binding):
                             self.note_unreachable(key, binding)
                             continue
@@ -434,6 +449,11 @@ class Tracker:
         current = self.adapter(binding).inspect(binding)
         if current.get("terminal_id") != binding["terminal"] or current.get("agent") != "copilot":
             raise ValueError("the active pane has changed")
+        if binding["host"] == HERDR_CORE_HOST:
+            process_id = binding.get("process_id")
+            if (type(process_id) is not int or process_id < 1
+                    or current.get("process_id") != process_id):
+                raise ValueError("the active terminal process has changed")
 
     def request(self, request):
         action = request.get("action")
