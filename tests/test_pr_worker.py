@@ -216,10 +216,14 @@ class OwnershipTests(unittest.TestCase):
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(first)
             self.worker.start(second)
+        self.worker.bindings[first["socket"], first["pane"]]["unreachable_since"] = (
+            time.time() - pr_worker.UNREACHABLE_BINDING_TTL - 1)
+        self.worker.persist()
         restarted = pr_worker.Tracker()
         self.addCleanup(restarted.close)
         shutil.rmtree(pr_tracker.session_dir("session-1"))
-        with mock.patch.object(restarted, "schedule") as schedule:
+        with mock.patch.object(restarted, "schedule") as schedule, \
+             mock.patch.object(pr_worker.HERDR_TUI, "clear", side_effect=OSError("offline")):
             restarted.sweep()
         self.assertIsNone(restarted.lookup(first["socket"], first["pane"]))
         self.assertEqual(restarted.lookup(second["socket"], second["pane"])["session"], "session-2")
