@@ -52,7 +52,7 @@ class OwnershipTests(unittest.TestCase):
             self.worker.start(self.event("new-session", 100))
         binding = self.worker.lookup("/tmp/herdr.sock", "w1:p1")
         self.assertEqual(binding["session"], "new-session")
-        self.assertEqual(binding["host"], "herdr")
+        self.assertEqual(binding["host"], "herder-tui")
         self.assertEqual(self.reports[-1][0], [])
 
     def test_start_and_resume_keep_cached_status_until_refresh(self):
@@ -131,7 +131,7 @@ class OwnershipTests(unittest.TestCase):
         event = self.event("session-1", 100)
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(event)
-        with mock.patch.object(pr_worker.HERDR, "clear", side_effect=OSError("offline")):
+        with mock.patch.object(pr_worker.HERDR_TUI, "clear", side_effect=OSError("offline")):
             with self.assertRaisesRegex(OSError, "offline"):
                 self.worker.end(self.event("session-1", 200))
         self.assertEqual(self.worker.lookup(event["socket"], event["pane"])["session"], "session-1")
@@ -143,28 +143,31 @@ class OwnershipTests(unittest.TestCase):
         self.addCleanup(restarted.close)
         self.assertEqual(restarted.lookup("/tmp/herdr.sock", "w1:p1")["session"], "session-1")
 
-    def test_restart_ignores_retired_rex_bindings_without_losing_session_prs(self):
+    def test_restart_ignores_unsupported_bindings_without_losing_session_prs(self):
         with pr_tracker.locked_store("session-1") as path:
             pr_tracker.save_prs(path, [{"repo": "a/b", "number": 1}])
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(self.event("session-1", 100))
-        retired = {"host": "rex", "socket": "unix:///tmp/rex.sock", "pane": "block:1", "session": "session-1"}
-        self.worker.bindings_path.write_text(json.dumps([retired, *self.worker.bindings.values()]))
+        supported = list(self.worker.bindings.values())
+        unknown = {"host": "unknown", "socket": "/tmp/unknown.sock", "pane": "p1", "session": "session-1"}
+        self.worker.bindings_path.write_text(json.dumps([unknown, *supported]))
         restarted = pr_worker.Tracker()
         self.addCleanup(restarted.close)
-        self.assertIsNone(restarted.lookup(retired["socket"], retired["pane"]))
+        self.assertIsNone(restarted.lookup(unknown["socket"], unknown["pane"]))
+        restarted.persist()
+        self.assertEqual(json.loads(restarted.bindings_path.read_text()), supported)
         self.reports.clear()
         with mock.patch.object(restarted, "schedule"):
             restarted.sweep()
         self.assertEqual(self.reports[-1][0], [{"repo": "a/b", "number": 1}])
 
-    def test_legacy_binding_without_host_defaults_to_herdr(self):
+    def test_legacy_binding_without_host_defaults_to_herder_tui(self):
         binding = {"session": "session-1", "socket": "/tmp/herdr.sock", "pane": "w1:p1",
                    "timestamp": 100, "terminal": "terminal-1", "generation": "legacy"}
         self.worker.bindings_path.write_text(json.dumps([binding]))
         restarted = pr_worker.Tracker()
         self.addCleanup(restarted.close)
-        self.assertEqual(restarted.lookup("/tmp/herdr.sock", "w1:p1")["host"], "herdr")
+        self.assertEqual(restarted.lookup("/tmp/herdr.sock", "w1:p1")["host"], "herder-tui")
         with mock.patch.object(restarted, "schedule"):
             restarted.sweep()
         self.assertEqual(self.reports[-1][1]["pane"], "w1:p1")
@@ -174,6 +177,20 @@ class OwnershipTests(unittest.TestCase):
                    "pane": "w1:p1", "timestamp": 100, "terminal": "terminal-1"}
         with self.assertRaisesRegex(ValueError, "unsupported binding host"):
             self.worker.adapter(binding)
+
+    def test_restart_migrates_legacy_binding_host_names(self):
+        with mock.patch.object(self.worker, "schedule"):
+            self.worker.start(self.event("session-1", 100))
+        tui = dict(self.worker.bindings["/tmp/herdr.sock", "w1:p1"], host="herdr")
+        core = {**tui, "host": "core", "socket": "/tmp/core.sock", "pane": "t1", "terminal": "t1"}
+        self.worker.bindings_path.write_text(json.dumps([tui, core]))
+        restarted = pr_worker.Tracker()
+        self.addCleanup(restarted.close)
+        self.assertEqual(restarted.lookup(tui["socket"], tui["pane"])["host"], "herder-tui")
+        self.assertEqual(restarted.lookup(core["socket"], core["pane"])["host"], "herdr-core")
+        restarted.persist()
+        saved = json.loads(restarted.bindings_path.read_text())
+        self.assertEqual({binding["host"] for binding in saved}, {"herder-tui", "herdr-core"})
 
     def test_sweep_forgets_herdr_binding_when_pane_is_missing(self):
         event = self.event("session-1", 100)
@@ -197,7 +214,7 @@ class OwnershipTests(unittest.TestCase):
         with mock.patch.object(pr_worker.subprocess, "run", side_effect=unavailable):
             self.worker.sweep()
         self.assertEqual(self.worker.lookup(event["socket"], event["pane"])["session"], "session-1")
-        with mock.patch.object(self.worker, "schedule"), mock.patch.object(pr_worker.HERDR, "publish") as publish:
+        with mock.patch.object(self.worker, "schedule"), mock.patch.object(pr_worker.HERDR_TUI, "publish") as publish:
             self.worker.capture({"session": "session-1", "refs": [["a/b", 1]]})
         publish.assert_not_called()
         with pr_tracker.locked_store("session-1") as path:
@@ -212,8 +229,8 @@ class OwnershipTests(unittest.TestCase):
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(event)
 
-        with mock.patch.object(pr_worker.HERDR, "inspect", side_effect=OSError("offline")), \
-             mock.patch.object(pr_worker.HERDR, "clear") as clear, \
+        with mock.patch.object(pr_worker.HERDR_TUI, "inspect", side_effect=OSError("offline")), \
+             mock.patch.object(pr_worker.HERDR_TUI, "clear") as clear, \
              mock.patch.object(pr_worker.time, "time", return_value=1000) as clock:
             self.worker.sweep()
             restarted = pr_worker.Tracker()
@@ -235,7 +252,7 @@ class OwnershipTests(unittest.TestCase):
         healthy = {"agent": "copilot", "terminal_id": "terminal-1"}
         with mock.patch.object(self.worker, "schedule") as schedule, \
              mock.patch.object(pr_worker.time, "time", return_value=1000) as clock, \
-             mock.patch.object(pr_worker.HERDR, "inspect", return_value=healthy) as inspect:
+             mock.patch.object(pr_worker.HERDR_TUI, "inspect", return_value=healthy) as inspect:
             self.worker.start(event)
             schedule.reset_mock()
             inspect.side_effect = OSError("offline")
@@ -300,7 +317,7 @@ class OwnershipTests(unittest.TestCase):
             self.worker.start(slow)
             self.worker.start(fast)
             with mock.patch.object(pr_worker, "pane_info", side_effect=inspect), \
-                 mock.patch.object(pr_worker.HERDR, "clear", side_effect=clear):
+                 mock.patch.object(pr_worker.HERDR_TUI, "clear", side_effect=clear):
                 sweep = threads.submit(self.worker.sweep)
                 try:
                     self.assertTrue(entered.wait(5))
@@ -328,7 +345,7 @@ class OwnershipTests(unittest.TestCase):
         event = request.call_args.args[0]
         self.assertEqual({**event, "timestamp": mock.ANY}, {
             "action": "hook-event", "event": "post-tool", "session": "session-1", "timestamp": mock.ANY,
-            "host": "herdr", "pane": "w1:p1", "socket": "/tmp/herdr.sock", "refs": [("a/b", 42)],
+            "host": "herder-tui", "pane": "w1:p1", "socket": "/tmp/herdr.sock", "refs": [("a/b", 42)],
         })
         self.assertFalse((self.worker.directory / "events").exists())
 
@@ -343,31 +360,31 @@ class OwnershipTests(unittest.TestCase):
                 toolResult={"resultType": "success", "textResultForLlm": "https://github.com/a/b/pull/42"}))
         events = [call.args[0] for call in request.call_args_list]
         self.assertEqual([(e["event"], e["host"], e["socket"], e["pane"]) for e in events], [
-            ("session-start", "core", "/tmp/core.sock", "t1"),
-            ("post-tool", "core", "/tmp/core.sock", "t1"),
+            ("session-start", "herdr-core", "/tmp/core.sock", "t1"),
+            ("post-tool", "herdr-core", "/tmp/core.sock", "t1"),
         ])
         self.assertEqual(events[1]["refs"], [("a/b", 42)])
 
     def test_desktop_terminal_ids_are_not_limited_to_hex(self):
         with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1h", "HC_TERMINAL_SOCKET": "/tmp/core.sock"},
                              clear=True):
-            self.assertEqual(pr_core.location(), {"host": "core", "socket": "/tmp/core.sock", "pane": "t1h"})
+            self.assertEqual(pr_core.location(), {"host": "herdr-core", "socket": "/tmp/core.sock", "pane": "t1h"})
 
     def test_worker_applies_a_hook_event_directly(self):
         event = {"action": "hook-event", "event": "post-tool", "session": "session-1",
-                 "refs": [["a/b", 42]], "timestamp": 100, "host": "herdr",
+                 "refs": [["a/b", 42]], "timestamp": 100, "host": "herder-tui",
                  "pane": "w1:p1", "socket": "/tmp/herdr.sock"}
         self.assertEqual(self.worker.request(event), {"accepted": True})
         with pr_tracker.locked_store("session-1") as path:
             self.assertEqual([pr["number"] for pr in pr_tracker.load_prs(path)], [42])
-        target = {"host": "herdr", "pane": "w1:p1", "socket": "/tmp/herdr.sock", "session": "session-1"}
+        target = {"host": "herder-tui", "pane": "w1:p1", "socket": "/tmp/herdr.sock", "session": "session-1"}
         with mock.patch.object(self.worker, "schedule"):
             self.worker.request(dict(target, action="hook-event", event="session-start", timestamp=100))
             self.worker.request(dict(target, action="hook-event", event="session-end", timestamp=200))
         self.assertIsNone(self.worker.lookup(target["socket"], target["pane"]))
 
     def test_desktop_publishes_and_clears_only_the_bound_terminal_on_each_core(self):
-        first = {"host": "core", "socket": "/tmp/first.sock", "pane": "t1"}
+        first = {"host": "herdr-core", "socket": "/tmp/first.sock", "pane": "t1"}
         second = dict(first, socket="/tmp/second.sock")
         records = {
             first["socket"]: {"state": "live", "address": "t1", "identity": "ghostty", "created_ms": 50,
@@ -387,7 +404,7 @@ class OwnershipTests(unittest.TestCase):
         prs = [{"repo": "acme/app", "number": 42, "status": "ready"}]
         with pr_tracker.locked_store("session-1") as path:
             pr_tracker.save_prs(path, prs)
-        with mock.patch.object(pr_worker.CORE, "call", side_effect=call), \
+        with mock.patch.object(pr_worker.HERDR_CORE, "call", side_effect=call), \
              mock.patch.object(self.worker, "schedule"), \
              mock.patch.object(pr_tracker, "reconcile", return_value=(prs, [])), \
              mock.patch.object(self.worker, "fetch_statuses", return_value=({("acme/app", 42): "review"}, [])):
@@ -408,10 +425,10 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(self.reports, [])
 
     def test_desktop_does_not_publish_to_another_terminal_with_the_same_program_identity(self):
-        target = {"host": "core", "socket": "/tmp/core.sock", "pane": "t1"}
+        target = {"host": "herdr-core", "socket": "/tmp/core.sock", "pane": "t1"}
         terminal = {"state": "live", "address": "t1", "identity": "ghostty",
                     "created_ms": 50, "status": {"app": "copilot"}}
-        with mock.patch.object(pr_worker.CORE, "call", return_value=terminal) as core, \
+        with mock.patch.object(pr_worker.HERDR_CORE, "call", return_value=terminal) as core, \
              mock.patch.object(self.worker, "schedule"):
             self.worker.start(dict(target, session="session-1", timestamp=100))
             binding = self.worker.lookup(target["socket"], "t1")
@@ -422,18 +439,18 @@ class OwnershipTests(unittest.TestCase):
             core.assert_called_once_with(binding, "terminal.get")
 
     def test_desktop_rejects_start_from_before_terminal_creation(self):
-        target = {"host": "core", "socket": "/tmp/core.sock", "pane": "t1"}
+        target = {"host": "herdr-core", "socket": "/tmp/core.sock", "pane": "t1"}
         terminal = {"state": "live", "address": "t1", "created_ms": 200, "status": {"app": "copilot"}}
-        with mock.patch.object(pr_worker.CORE, "call", return_value=terminal) as core:
+        with mock.patch.object(pr_worker.HERDR_CORE, "call", return_value=terminal) as core:
             self.worker.start(dict(target, session="old-session", timestamp=100))
         self.assertIsNone(self.worker.lookup(target["socket"], "t1"))
         core.assert_called_once_with(target, "terminal.get")
 
     def test_desktop_end_clears_label_even_before_terminal_exits(self):
-        target = {"host": "core", "socket": "/tmp/core.sock", "pane": "t1", "terminal": "t1"}
+        target = {"host": "herdr-core", "socket": "/tmp/core.sock", "pane": "t1", "terminal": "t1"}
         terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"}}
-        with mock.patch.object(pr_worker.CORE, "call", return_value=terminal) as core:
-            pr_worker.CORE.clear(target)
+        with mock.patch.object(pr_worker.HERDR_CORE, "call", return_value=terminal) as core:
+            pr_worker.HERDR_CORE.clear(target)
         core.assert_has_calls([
             mock.call(target, "terminal.get"),
             mock.call(target, "terminal.label", labels={pr_core.LABEL: ""}),
@@ -446,7 +463,7 @@ class OwnershipTests(unittest.TestCase):
                 missing = subprocess.CalledProcessError(1, ["herdr"], **{stream: payload})
                 with mock.patch.object(pr_tracker, "report", side_effect=missing):
                     with self.assertRaisesRegex(pr_tracker.TargetNotFound, "pane not found"):
-                        pr_worker.HERDR.clear({"pane": "w1:p1", "socket": "/tmp/herdr.sock"})
+                        pr_worker.HERDR_TUI.clear({"pane": "w1:p1", "socket": "/tmp/herdr.sock"})
 
     def test_desktop_snapshot_stays_bounded_and_preserves_the_total(self):
         prs = [{"repo": "a/b", "number": n, "title": "\U0001f680" * 256} for n in range(1, 100)]
@@ -773,7 +790,7 @@ class OwnershipTests(unittest.TestCase):
 class WorkerIntegrationTests(unittest.TestCase):
     def test_worker_checks_panes_every_five_minutes_and_refreshes_every_fifteen(self):
         tracker = mock.MagicMock()
-        tracker.bindings = {("socket", "pane"): {"host": "herdr", "session": "session-1"}}
+        tracker.bindings = {("socket", "pane"): {"host": "herder-tui", "session": "session-1"}}
         clock = [0.0]
 
         class Stop:

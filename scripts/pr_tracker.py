@@ -406,7 +406,7 @@ def reconcile(prs, deadline):
 def current_location():
     pane, socket_path = os.environ.get("HERDR_PANE_ID"), os.environ.get("HERDR_SOCKET_PATH")
     if os.environ.get("HERDR_ENV") == "1" and pane and socket_path:
-        return {"host": "herdr", "socket": socket_path, "pane": pane}
+        return {"host": "herder-tui", "socket": socket_path, "pane": pane}
     return pr_core.location()
 
 
