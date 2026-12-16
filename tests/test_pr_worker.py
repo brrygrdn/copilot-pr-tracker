@@ -187,7 +187,7 @@ class OwnershipTests(unittest.TestCase):
             self.worker.start(self.event("session-1", 100))
         tui = dict(self.worker.bindings["/tmp/herdr.sock", "w1:p1"], host="herdr")
         core = {**tui, "host": "core", "socket": "/tmp/core.sock", "pane": "t1", "terminal": "t1",
-                "generation": "core-generation"}
+                "generation": "core-generation", "process_id": 41}
         self.worker.bindings_path.write_text(json.dumps([tui, core]))
         restarted = pr_worker.Tracker()
         self.addCleanup(restarted.close)
@@ -200,7 +200,8 @@ class OwnershipTests(unittest.TestCase):
         restarted.persist()
         saved = json.loads(restarted.bindings_path.read_text())
         self.assertEqual({binding["host"] for binding in saved}, {"herder-tui", "herdr-core"})
-        terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"}}
+        terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"},
+                    "foreground": {"name": "copilot", "pid": 41}}
         with mock.patch.object(pr_worker.HERDR_CORE, "call", return_value=terminal), \
              mock.patch.object(pr_tracker, "reconcile", return_value=(prs, [])), \
              mock.patch.object(restarted, "fetch_statuses", return_value=({("a/b", 1): "ready"}, [])):
@@ -210,6 +211,32 @@ class OwnershipTests(unittest.TestCase):
                     self.assertTrue(result["refreshed"], result["errors"])
                     self.assertTrue(result["statusRefreshed"], result["errors"])
                     self.assertEqual(result["prs"], prs)
+
+    def test_restart_discards_pidless_core_binding_until_resume(self):
+        binding = {"host": "herdr-core", "socket": "/tmp/core.sock", "pane": "t1",
+                   "session": "session-1", "timestamp": 100, "terminal": "t1", "generation": "old"}
+        self.worker.bindings_path.write_text(json.dumps([binding]))
+        restarted = pr_worker.Tracker()
+        self.addCleanup(restarted.close)
+        terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"},
+                    "foreground": {"name": "copilot"}}
+        labels = {}
+
+        def call(target, method, **params):
+            if method == "terminal.label":
+                labels[target["socket"]] = params["labels"][pr_core.LABEL]
+            return terminal
+
+        with mock.patch.object(pr_worker.HERDR_CORE, "call", side_effect=call), \
+             mock.patch.object(restarted, "schedule"):
+            restarted.sweep()
+            self.assertIsNone(restarted.lookup(binding["socket"], binding["pane"]))
+            self.assertEqual(labels[binding["socket"]], "")
+            terminal["foreground"]["pid"] = 42
+            restarted.start({"host": "herdr-core", "socket": binding["socket"], "pane": binding["pane"],
+                             "session": binding["session"], "timestamp": 200})
+        current = restarted.lookup(binding["socket"], binding["pane"])
+        self.assertEqual(current["process_id"], 42)
 
     def test_missing_session_does_not_stop_recovery_of_other_bindings(self):
         first, second = self.event("session-1", 100), dict(self.event("session-2", 100), pane="w1:p2")
@@ -425,9 +452,9 @@ class OwnershipTests(unittest.TestCase):
         second = dict(first, socket="/tmp/second.sock")
         records = {
             first["socket"]: {"state": "live", "address": "t1", "identity": "ghostty", "created_ms": 50,
-                              "status": {"app": "copilot"}},
+                              "status": {"app": "copilot"}, "foreground": {"name": "copilot", "pid": 101}},
             second["socket"]: {"state": "live", "address": "t1", "identity": "", "created_ms": 50,
-                               "foreground": {"name": "copilot"}},
+                               "foreground": {"name": "copilot", "pid": 202}},
         }
         labels = {}
 
@@ -464,7 +491,8 @@ class OwnershipTests(unittest.TestCase):
     def test_desktop_does_not_publish_to_another_terminal_with_the_same_program_identity(self):
         target = {"host": "herdr-core", "socket": "/tmp/core.sock", "pane": "t1"}
         terminal = {"state": "live", "address": "t1", "identity": "ghostty",
-                    "created_ms": 50, "status": {"app": "copilot"}}
+                    "created_ms": 50, "status": {"app": "copilot"},
+                    "foreground": {"name": "copilot", "pid": 41}}
         with mock.patch.object(pr_worker.HERDR_CORE, "call", return_value=terminal) as core, \
              mock.patch.object(self.worker, "schedule"):
             self.worker.start(dict(target, session="session-1", timestamp=100))
@@ -474,6 +502,25 @@ class OwnershipTests(unittest.TestCase):
             terminal["address"] = "t2"
             self.assertFalse(self.worker.publish(binding, []))
             core.assert_called_once_with(binding, "terminal.get")
+
+    def test_sweep_drops_desktop_binding_when_copilot_process_changes(self):
+        target = {"host": "herdr-core", "socket": "/tmp/core.sock", "pane": "t1"}
+        terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"},
+                    "foreground": {"name": "copilot", "pid": 41}}
+        labels = {}
+
+        def call(binding, method, **params):
+            if method == "terminal.label":
+                labels[binding["socket"]] = params["labels"][pr_core.LABEL]
+            return terminal
+
+        with mock.patch.object(pr_worker.HERDR_CORE, "call", side_effect=call), \
+             mock.patch.object(self.worker, "schedule"):
+            self.worker.start(dict(target, session="session-1", timestamp=100))
+            terminal["foreground"]["pid"] = 42
+            self.worker.sweep()
+        self.assertIsNone(self.worker.lookup(target["socket"], target["pane"]))
+        self.assertEqual(labels[target["socket"]], "")
 
     def test_desktop_rejects_start_from_before_terminal_creation(self):
         target = {"host": "herdr-core", "socket": "/tmp/core.sock", "pane": "t1"}
@@ -504,10 +551,11 @@ class OwnershipTests(unittest.TestCase):
 
     def test_desktop_snapshot_stays_bounded_and_preserves_the_total(self):
         prs = [{"repo": "a/b", "number": n, "title": "\U0001f680" * 256} for n in range(1, 100)]
-        snapshot = pr_core.snapshot({"generation": "test"}, prs)
+        snapshot = pr_core.snapshot({"generation": "test", "process_id": 41}, prs)
         decoded = json.loads(snapshot)
         self.assertLessEqual(len(snapshot.encode()), pr_core.MAX_LABEL_BYTES)
         self.assertEqual(decoded["total"], len(prs))
+        self.assertEqual(decoded["pid"], 41)
         self.assertGreater(len(decoded["prs"]), 8)
         self.assertEqual([p["number"] for p in decoded["prs"]], list(range(1, len(decoded["prs"]) + 1)))
 
@@ -762,7 +810,8 @@ class OwnershipTests(unittest.TestCase):
             {"host": pr_worker.HERDR_TUI_HOST, "socket": "/tmp/herdr.sock", "pane": "w1:p1"},
             {"host": pr_worker.HERDR_CORE_HOST, "socket": "/tmp/core.sock", "pane": "t1"},
         ]
-        terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"}}
+        terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"},
+                    "foreground": {"name": "copilot", "pid": 42}}
         prs = [{"repo": "a/b", "number": 1, "status": "ready"}]
         with pr_tracker.locked_store("session-1") as path:
             pr_tracker.save_prs(path, prs)

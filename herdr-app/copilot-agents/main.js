@@ -20,6 +20,7 @@ function snapshot(terminal) {
   try {
     const data = JSON.parse(terminal?.labels?.[LABEL] ?? "null");
     if (typeof data?.generation !== "string" || !Array.isArray(data.prs)) return null;
+    if (!Number.isSafeInteger(data.pid) || data.pid !== terminal.foreground?.pid) return null;
     const prs = data.prs.filter(pr => typeof pr?.repo === "string" && REPO.test(pr.repo)
       && Number.isSafeInteger(pr.number) && pr.number > 0);
     return {

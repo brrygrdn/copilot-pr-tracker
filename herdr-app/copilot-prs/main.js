@@ -15,6 +15,7 @@ function snapshot(address) {
   try {
     const data = JSON.parse(terminal.labels?.[LABEL]);
     if (typeof data?.generation !== "string" || !Array.isArray(data.prs)) return null;
+    if (!Number.isSafeInteger(data.pid) || data.pid !== terminal.foreground?.pid) return null;
     const prs = data.prs.filter(p => typeof p?.repo === "string" && REPO.test(p.repo)
       && Number.isSafeInteger(p.number) && p.number > 0);
     return { generation: data.generation, prs, total: data.total };

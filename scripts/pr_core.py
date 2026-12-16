@@ -22,7 +22,8 @@ def snapshot(binding, prs):
         return json.dumps(value, separators=(",", ":"))
 
     rows = []
-    payload = {"generation": binding["generation"], "total": len(prs), "prs": rows}
+    payload = {"generation": binding["generation"], "pid": binding.get("process_id"),
+               "total": len(prs), "prs": rows}
     size = len(encode(payload))
     for pr in prs:
         row = {"repo": pr["repo"], "number": pr["number"],
@@ -56,12 +57,18 @@ class CoreAdapter:
         if not terminal or terminal["state"] != "live" or terminal["address"] != binding["pane"]:
             return {}
         app = (terminal.get("status") or {}).get("app") or (terminal.get("foreground") or {}).get("name")
+        foreground = terminal.get("foreground")
+        process_id = foreground.get("pid") if isinstance(foreground, dict) else None
         return {"terminal_id": terminal["address"], "created_ms": terminal["created_ms"],
+                "process_id": process_id,
                 "agent": "copilot" if app == "copilot" else None}
 
     def publish(self, binding, prs):
         terminal = self.inspect(binding)
-        if terminal.get("terminal_id") != binding["terminal"] or terminal.get("agent") != "copilot":
+        process_id = terminal.get("process_id")
+        if (terminal.get("terminal_id") != binding["terminal"] or terminal.get("agent") != "copilot"
+                or type(process_id) is not int or process_id < 1
+                or process_id != binding.get("process_id")):
             return False
         return self.call(binding, "terminal.label", labels={LABEL: snapshot(binding, prs)}) is not None
 
