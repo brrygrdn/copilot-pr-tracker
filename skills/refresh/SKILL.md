@@ -1,7 +1,6 @@
 ---
 name: refresh
 description: Refresh this Copilot session's tracked PRs and native stacks on demand.
-disable-model-invocation: true
 ---
 
 Resolve `../../scripts/pr_tracker.py` relative to this skill's base directory, not the working directory. Run it with Python 3 and the `refresh` argument. Quote the resolved script path.

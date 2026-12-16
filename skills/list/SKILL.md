@@ -1,7 +1,6 @@
 ---
 name: list
 description: Show all PR tracking data for this Copilot session, including PRs beyond Herdr's eight visible rows.
-disable-model-invocation: true
 ---
 
 Resolve `../../scripts/pr_tracker.py` relative to this skill's base directory, not the working directory. Run it with Python 3 and the `list` argument. Quote the resolved script path.
