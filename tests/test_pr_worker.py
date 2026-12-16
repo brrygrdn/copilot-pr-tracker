@@ -179,18 +179,36 @@ class OwnershipTests(unittest.TestCase):
             self.worker.adapter(binding)
 
     def test_restart_migrates_legacy_binding_host_names(self):
+        prs = [{"repo": "a/b", "number": 1, "status": "ready"}]
+        with pr_tracker.locked_store("session-1") as path:
+            pr_tracker.save_prs(path, prs)
         with mock.patch.object(self.worker, "schedule"):
             self.worker.start(self.event("session-1", 100))
         tui = dict(self.worker.bindings["/tmp/herdr.sock", "w1:p1"], host="herdr")
-        core = {**tui, "host": "core", "socket": "/tmp/core.sock", "pane": "t1", "terminal": "t1"}
+        core = {**tui, "host": "core", "socket": "/tmp/core.sock", "pane": "t1", "terminal": "t1",
+                "generation": "core-generation"}
         self.worker.bindings_path.write_text(json.dumps([tui, core]))
         restarted = pr_worker.Tracker()
         self.addCleanup(restarted.close)
+        for original in (tui, core):
+            binding = restarted.lookup(original["socket"], original["pane"])
+            self.assertEqual(binding["session"], original["session"])
+            self.assertEqual(binding["generation"], original["generation"])
         self.assertEqual(restarted.lookup(tui["socket"], tui["pane"])["host"], "herder-tui")
         self.assertEqual(restarted.lookup(core["socket"], core["pane"])["host"], "herdr-core")
         restarted.persist()
         saved = json.loads(restarted.bindings_path.read_text())
         self.assertEqual({binding["host"] for binding in saved}, {"herder-tui", "herdr-core"})
+        terminal = {"state": "live", "address": "t1", "created_ms": 50, "status": {"app": "copilot"}}
+        with mock.patch.object(pr_worker.HERDR_CORE, "call", return_value=terminal), \
+             mock.patch.object(pr_tracker, "reconcile", return_value=(prs, [])), \
+             mock.patch.object(restarted, "fetch_statuses", return_value=({("a/b", 1): "ready"}, [])):
+            for binding in restarted.bindings.values():
+                with self.subTest(host=binding["host"]):
+                    result = restarted.request(dict(binding, action="refresh"))
+                    self.assertTrue(result["refreshed"], result["errors"])
+                    self.assertTrue(result["statusRefreshed"], result["errors"])
+                    self.assertEqual(result["prs"], prs)
 
     def test_sweep_forgets_herdr_binding_when_pane_is_missing(self):
         event = self.event("session-1", 100)
