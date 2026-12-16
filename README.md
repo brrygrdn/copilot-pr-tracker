@@ -8,8 +8,6 @@ The tracker shows GitHub's native stacks base to tip and drops merged or closed 
 
 **After updating:** Restart the worker before starting or refreshing Copilot sessions. The new host IDs are incompatible with an older running worker. Saved session PRs are preserved.
 
-**Upgrading from Rex:** Rex support has been removed. Before updating, close any Copilot PR splits and remove the `assert(loadfile(plugin .. "/rex/pr_tracker.lua"))({...})` block from `~/.config/rex/init.lua` if you added it. Run `rex config reload` after editing.
-
 On the machine running Copilot CLI, install Python 3 and the GitHub CLI (`gh`). Run `gh auth status` to confirm you're signed in to GitHub.com with the account you use for your PRs. You also need access to this private repository:
 
 ```sh
